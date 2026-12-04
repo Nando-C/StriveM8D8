@@ -49,6 +49,10 @@ export const newPosition = () => ({ ts: Date.now(), id: new mongoose.Types.Objec
 export const memberOf = (conversation, userId) =>
     conversation?.members.find(member => member.userId === userId) ?? null
 
+/** Whether the member has notifications for the conversation switched off at the moment. */
+export const isMuted = (member, now = Date.now()) =>
+    member?.muted === true && (!member.mutedUntil || new Date(member.mutedUntil).getTime() > now)
+
 const plainPosition = position => (position?.id ? { ts: position.ts, id: position.id } : null)
 
 /**
@@ -140,6 +144,10 @@ export const conversationView = (conversation, userId, unreadCount = 0) => {
                 ? { joinedAfter: plainPosition(member.joinedAfter) } : {}),
             ...positionsShownTo(member, viewer),
             ...(member.gone ? { gone: true } : {}),
+            // Whether the viewer has muted it, and until when (null: until they say). Their
+            // own business: nobody is told this of anyone else.
+            ...(member.userId === userId && isMuted(member)
+                ? { muted: { until: member.mutedUntil ? new Date(member.mutedUntil).getTime() : null } } : {}),
             // The bot has no device and reads only what is addressed to it: a client leaves
             // it out when working out whether everyone in a group has seen something.
             ...(member.userId === BOT.id ? { bot: true } : {}),

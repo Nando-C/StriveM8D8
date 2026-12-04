@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { EyeOff, UsersRound } from 'lucide-react'
+import { BellOff, EyeOff, UsersRound } from 'lucide-react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { AccountMenu, type AccountMenuProps } from '@/components/account/AccountMenu'
 import { GroupAvatar } from '@/components/groups/GroupAvatar'
@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { UserAvatar } from '@/components/UserAvatar'
-import { unreadLabel, type ChatEntry, type PersonEntry } from '@/lib/chatSelectors'
+import { useLapse } from '@/lib/useLapse'
+import { isMutedNow, unreadLabel, type ChatEntry, type PersonEntry } from '@/lib/chatSelectors'
 import { listItem, pop, transition } from '@/lib/motion'
 import { KIND_LABELS, presenceLine } from '@/lib/status'
 import { SCROLL_AREA_ROWS, cn } from '@/lib/utils'
@@ -113,6 +114,8 @@ export function Sidebar({
   // The open chat is highlighted in Chats once it is listed there; until then (nothing
   // has been said in it yet) the person it is with is marked instead.
   const selectedIsListed = chats.some(chat => chat.id === selected)
+  // (A chat muted for a while stops being marked as muted when the while is over.)
+  useLapse(chats.map(chat => chat.muted?.until))
 
   return (
     <aside className={cn('flex min-h-0 flex-col border-r bg-sidebar text-sidebar-foreground', className)}>
@@ -174,6 +177,12 @@ export function Sidebar({
                             )}
                           </span>
                         </span>
+                        {isMutedNow(chat.muted) && (
+                          <>
+                            <BellOff aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="sr-only">Muted</span>
+                          </>
+                        )}
                         <UnreadBadge unread={chat.unread} />
                       </button>
                     </Row>

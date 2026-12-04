@@ -8,6 +8,9 @@ import { EntryScreen } from '@/components/EntryScreen'
 import { GroupAvatar } from '@/components/groups/GroupAvatar'
 import { GroupDetails } from '@/components/groups/GroupDetails'
 import { NewGroupDialog } from '@/components/groups/NewGroupDialog'
+import { MuteMenu } from '@/components/push/MuteMenu'
+import { NotificationOffer } from '@/components/push/NotificationOffer'
+import { NotificationsDialog } from '@/components/push/NotificationsDialog'
 import { MessageComposer, type ComposerFiles } from '@/components/MessageComposer'
 import { MessageList } from '@/components/MessageList'
 import { Sidebar } from '@/components/Sidebar'
@@ -16,6 +19,7 @@ import { UserAvatar } from '@/components/UserAvatar'
 import { useCall, type Call } from '@/hooks/useCall'
 import { useChat } from '@/hooks/useChat'
 import { useDraftFiles } from '@/hooks/useDraftFiles'
+import { usePush } from '@/hooks/usePush'
 import { isEngaged } from '@/lib/call/callState'
 import type { Candidate, OpenConversation, OpenGroup } from '@/lib/chatSelectors'
 import { fade } from '@/lib/motion'
@@ -96,7 +100,7 @@ function GroupDetailsButton(props: GroupDetailsButtonProps) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button variant="ghost" size="icon" className="ml-auto" onClick={() => setOpen(true)}>
+      <Button variant="ghost" size="icon" onClick={() => setOpen(true)}>
         <Info aria-hidden="true" />
         <span className="sr-only">Group details</span>
       </Button>
@@ -108,6 +112,17 @@ function GroupDetailsButton(props: GroupDetailsButtonProps) {
 function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof useChat>; call: Call; config: ServerConfig; username: string }) {
   const [creatingGroup, setCreatingGroup] = useState(false)
   const online = chat.connected && chat.phase === 'loggedIn'
+  // Notifications on this device: for accounts, where the server sends any.
+  const push = usePush({
+    publicKey: config.push,
+    account: chat.kind === 'account' ? username : null,
+    online,
+    loginCount: chat.loginCount,
+  })
+  const [showingNotifications, setShowingNotifications] = useState(false)
+  // Offered once, after a message has been sent — not as the page loads — and only where
+  // an answer is possible: not yet asked, or an iPhone that has a step to take first.
+  const offersPush = chat.hasSent && !push.offered && (push.state === 'off' || push.state === 'ios-tab')
 
   const open = chat.open
   const blockedReason = !chat.connected
@@ -149,6 +164,7 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
             onBecameAccount: chat.becomeAccount,
             onLogout: chat.logout,
             onDeleted: chat.forget,
+            notifications: push,
           }}
           chats={chat.chats}
           people={chat.people}
@@ -220,16 +236,23 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
                           : presenceLineOf({ kind: open.kind, presence: open.presence, statusText: open.statusText })}
                   </p>
                 </div>
-                {open.group !== null && (
-                  <GroupDetailsButton conversationId={open.id} group={open.group} candidates={chat.candidates} online={online} />
-                )}
-                {open.counterpart !== null && chat.features.calls === true && (
-                  <CallButtons
-                    unavailable={whyNotCall(open, { online, supported: call.supported, engaged: isEngaged(call.state) })}
-                    onCall={media => void call.start({ userId: open.counterpart!.userId, username: open.title }, media, open.id)}
-                  />
-                )}
+                <div className="ml-auto flex items-center gap-1">
+                  {/* Muting is about notifications: offered to whoever can have them, for a conversation that exists. */}
+                  {push.state !== 'unavailable' && open.stored && (
+                    <MuteMenu key={open.id} conversationId={open.id} muted={open.muted} online={online} />
+                  )}
+                  {open.group !== null && (
+                    <GroupDetailsButton conversationId={open.id} group={open.group} candidates={chat.candidates} online={online} />
+                  )}
+                  {open.counterpart !== null && chat.features.calls === true && (
+                    <CallButtons
+                      unavailable={whyNotCall(open, { online, supported: call.supported, engaged: isEngaged(call.state) })}
+                      onCall={media => void call.start({ userId: open.counterpart!.userId, username: open.title }, media, open.id)}
+                    />
+                  )}
+                </div>
               </header>
+              {offersPush && <NotificationOffer push={push} online={online} onShowHow={() => setShowingNotifications(true)} />}
               <ConversationBody
                 key={open.id}
                 conversationId={open.id}
@@ -264,6 +287,7 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
         </main>
       </div>
       <CallLayer call={call} />
+      {showingNotifications && <NotificationsDialog push={push} online={online} onClose={() => setShowingNotifications(false)} />}
       {creatingGroup && (
         <NewGroupDialog
           candidates={chat.candidates}

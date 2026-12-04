@@ -9,7 +9,7 @@ import { BOT_STATUS_TEXT, publicPresence } from '../status.js'
 // `{ userId, username, kind, status, statusText }` entry — or nothing at all, if they
 // have chosen to be invisible. Nobody outside this module learns a socket id.
 //
-// Each socket entry is { sessionToken, deviceSessionId, idle }. All private to that
+// Each socket entry is { sessionToken, deviceSessionId, idle, attentive }. All private to that
 // socket: everything sent to other clients goes through `publicUser`.
 export const createPresence = (io, { demoBot = false } = {}) => {
     /** userId → { userId, username, kind, admin, status, statusText, statusClearAt, sockets, botReplies } */
@@ -47,6 +47,14 @@ export const createPresence = (io, { demoBot = false } = {}) => {
         const user = users.get(userId)
         return !user || publicUser(user) !== null
     }
+
+    /**
+     * Whether any device of the user's has the app in front of someone right now: its
+     * page visible, in the window that has focus. (Each page says so itself: `setAttention`.)
+     */
+    // (A window left in front on a computer nobody is at is not being looked at: after
+    // a while without a key or a pointer its page says it is idle.)
+    const isLooking = userId => [...(users.get(userId)?.sockets.values() ?? [])].some(entry => entry.attentive && !entry.idle)
 
     const socketsOf = userId => [...(users.get(userId)?.sockets.keys() ?? [])]
 
@@ -110,7 +118,7 @@ export const createPresence = (io, { demoBot = false } = {}) => {
      * takes over from (a reconnect whose old connection the server has not noticed
      * dropping yet): it is closed without anyone being told the user left.
      */
-    const attach = (socket, identity, { deviceSessionId = null, replaceSocketId = null } = {}) => {
+    const attach = (socket, identity, { deviceSessionId = null, replaceSocketId = null, attentive = true } = {}) => {
         let user = users.get(identity.userId)
         const first = user === undefined
         const before = first ? null : publicUser(user)
@@ -136,8 +144,10 @@ export const createPresence = (io, { demoBot = false } = {}) => {
         }
 
         const sessionToken = randomUUID()
-        // A connection that has just logged in is in use.
-        user.sockets.set(socket.id, { sessionToken, deviceSessionId, idle: false })
+        // A connection that has just logged in is in use — and being looked at, unless its
+        // page said otherwise as it logged in (or says so later): the safe side to err on
+        // is not to notify someone who is there.
+        user.sockets.set(socket.id, { sessionToken, deviceSessionId, idle: false, attentive })
         bySocket.set(socket.id, user)
 
         if (first) hooks.online(user)
@@ -181,5 +191,5 @@ export const createPresence = (io, { demoBot = false } = {}) => {
         }
     }
 
-    return { users, bySocket, hooks, getOnlineUsers, publicUser, isShown, socketsOf, tell, tellSockets, attach, detach, revoke, update }
+    return { users, bySocket, hooks, getOnlineUsers, publicUser, isShown, isLooking, socketsOf, tell, tellSockets, attach, detach, revoke, update }
 }

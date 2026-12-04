@@ -37,7 +37,7 @@ describe('GET /config', () => {
         const response = await getJson(`${app.url}/config`)
 
         expect(response.status).toBe(200)
-        expect(response.body).toEqual({ signup: 'open', guests: true, protocol: 2 })
+        expect(response.body).toEqual({ signup: 'open', guests: true, protocol: 2, push: false })
     })
 
     it('describes a private deployment, with modes only: no names, no codes', async () => {
@@ -45,7 +45,7 @@ describe('GET /config', () => {
 
         const response = await getJson(`${app.url}/config`)
 
-        expect(response.body).toEqual({ signup: 'invite', guests: false, protocol: 2 })
+        expect(response.body).toEqual({ signup: 'invite', guests: false, protocol: 2, push: false })
         expect(JSON.stringify(response.body)).not.toMatch(/owner|bootstrap/i)
     })
 })

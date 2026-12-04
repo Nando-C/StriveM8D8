@@ -21,7 +21,8 @@ A real-time, one-to-one chat application: a Node.js + Socket.IO server with Mong
 - **Group chats.** Up to twenty people, made in two clicks. Each message says who wrote it, the ticks say when *everyone* has it — press them to see who has seen it — and membership is handled the way people expect: anyone can add or leave, the creator can rename and remove, someone added later sees the conversation from that point on, and someone removed loses it at once.
 - **File sharing.** Attach, drop or paste files into a message: they upload straight from the browser to private storage with a progress bar, and arrive as a picture grid, a video or audio player, or a download card. Pictures open full size with the arrow keys stepping through the conversation's media; a message, and its files, can be deleted by whoever sent it.
 - **Voice and video calls.** Call the person you are talking to from the conversation's header. The call goes straight from one browser to the other; it rings every device they have (and is heard ringing by the caller), can be answered with or without picture, shrinks to a corner so you can keep chatting, and survives a dropped connection or a change of network. In it you can share your screen, choose which microphone, camera and speaker to use (remembered for next time), switch between a phone's two cameras, and are told when the connection is poor. Whatever becomes of it — answered, declined, missed — is a line in the conversation, and a missed call waits as unread.
-- **954 automated tests**, 38 of them driving real browsers against the built app, run on every push by GitHub Actions.
+- **Notifications, and an app on your phone.** Add it to a phone's Home Screen and it opens in a window of its own. An account can turn notifications on per device: a message that arrives while the app is not in front of you is pushed to it — encrypted for that browser, through the browser vendor's own push service, with no third-party account — and tapping it opens the conversation. Not while you are looking at the app on any device, not on do not disturb, and not from a conversation you have muted (for an hour, eight, or until you say). On an iPhone this needs the Home Screen step first, which the app explains.
+- **1,149 automated tests**, 43 of them driving real browsers against the built app, run on every push by GitHub Actions.
 
 ## Tech stack
 
@@ -165,7 +166,7 @@ Three suites, each testing what the others cannot.
 
 | | Server | Client |
 |---|---|---|
-| Tests | 467, in 20 files | 449, in 16 files |
+| Tests | 581, in 21 files | 525, in 17 files |
 | Approach | Real Socket.IO clients against a fresh server per test, with an in-memory MongoDB | The real app rendered against a fake socket; each test plays the server |
 | Lint | oxlint | oxlint, including React hooks rules |
 | Types | — | TypeScript, checked on every build |
@@ -253,6 +254,7 @@ Server — `.env` in the repository root:
 | `UPLOAD_MAX_ADDRESS_MB_PER_DAY` | No | The same for everything from one client address. Default: four times the per-account figure. `0` switches it off — for a household behind one address. |
 | `UPLOAD_MAX_TOTAL_MB` | No | How much may be stored in all; beyond it, uploads are refused for everyone until files expire or are deleted. Default `2000`. |
 | `TURN_KEY_ID`, `TURN_API_TOKEN` | No | A Cloudflare Realtime TURN key, both halves. With it, the two parties of a call are handed short-lived relay credentials, made per call; the key itself never leaves the server. Without it calls are set up with STUN only, and fail between networks that allow no direct path (many mobile and corporate ones). |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | No | Push notifications (Web Push). A key pair of the deployment's own, as `pnpm exec web-push generate-vapid-keys` prints one, and an `https:` address that says whose it is (the repository's will do; not an email address). The server signs its pushes with the pair; the private key never leaves it, and the public one is served by `GET /config` for browsers to subscribe to. All three or none: without them — or with a value that cannot be read — there are no notifications, and the client offers none. Use a pair per deployment, and keep it: replacing it ends every existing subscription. |
 
 Client — `client/.env`:
 

@@ -34,6 +34,10 @@ const conversationSchema = new mongoose.Schema({
         published: new mongoose.Schema({ deliveredUpTo: position, readUpTo: position }, { _id: false }),
         /** Direct chats: this person's identity was removed; the chat is kept for the other. */
         gone: Boolean,
+        // No push notifications for this member from here: until `mutedUntil`, or, without
+        // one, until they say otherwise. Told to nobody else.
+        muted: Boolean,
+        mutedUntil: Date,
     }],
     lastMessage: new mongoose.Schema({
         id: String,

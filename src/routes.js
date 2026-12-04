@@ -22,7 +22,13 @@ export const createRouter = ({ getOnlineUsers, settings, leaveCall }) => {
     // What the entry screen needs to know before anyone is logged in: which ways in
     // exist. Modes only — never names or codes.
     router.get('/config', (req, res) => {
-        res.send({ signup: settings.signupMode, guests: settings.guests, protocol: PROTOCOL_VERSION })
+        res.send({
+            signup: settings.signupMode, guests: settings.guests, protocol: PROTOCOL_VERSION,
+            // Whether this deployment sends push notifications and, if so, the public half
+            // of the key it signs them with: a browser subscribes to that key.
+            push: settings.vapid !== null,
+            ...(settings.vapid === null ? {} : { vapidPublicKey: settings.vapid.publicKey }),
+        })
     })
 
     // For setting up a new host, and switched off otherwise. A host's proxies are not

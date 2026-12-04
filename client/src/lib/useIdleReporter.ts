@@ -8,6 +8,11 @@ export const IDLE_AFTER_MS = 5 * 60_000
 // most this often.
 const RESTART_AT_MOST_EVERY_MS = 1000
 
+// Whether this page has said it is idle — for whoever else needs to know (the service
+// worker asks before taking a notification away).
+let idleNow = false
+export const isIdle = () => idleNow
+
 const ACTIVITY = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
 
 /**
@@ -29,6 +34,7 @@ export const useIdleReporter = (active: boolean) => {
     const report = (next: boolean) => {
       if (idle === next) return
       idle = next
+      idleNow = next
       void ask('setIdle', { idle })
     }
     const restart = () => {
@@ -52,6 +58,7 @@ export const useIdleReporter = (active: boolean) => {
     restart()
 
     return () => {
+      idleNow = false
       clearTimeout(timer)
       for (const event of ACTIVITY) window.removeEventListener(event, onActivity)
       document.removeEventListener('visibilitychange', onVisibilityChange)

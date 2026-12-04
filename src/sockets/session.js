@@ -64,7 +64,7 @@ const holdsReservation = (payload, guest) =>
 
 export const createSessionHandlers = ({
     presence, settings, rateLimiter, features = {}, onIdentityRemoved = async () => {}, onConversationsListed = async () => {},
-    onLoggedIn = () => {},
+    onLoggedIn = () => {}, onSessionsEnded = async () => {},
 }) => {
     const hasher = createPasswordHasher({ params: settings.passwordParams })
     // Compared as every name is: without regard to case.
@@ -78,7 +78,7 @@ export const createSessionHandlers = ({
     const addressOf = socket => addressOfSocket(socket, settings.trustedProxyHops)
     const allowed = rateLimiter.perSocket(RATE_LIMITS)
     const { checkGuess, prune: pruneGuesses } = createGuessLimiter({ addressOf })
-    const devices = createDeviceSessions({ presence })
+    const devices = createDeviceSessions({ presence, onEnded: onSessionsEnded })
     const allowedForAddress = (socket, key) => rateLimiter.allow(`address:${addressOf(socket)}`, key, settings.limits[key])
 
     const requireDatabase = () => {
@@ -256,7 +256,7 @@ export const createSessionHandlers = ({
         // A guest holds one connection: coming back on a new one takes over from the old.
         const online = presence.users.get(identity.userId)
         const replaceSocketId = online ? online.sockets.keys().next().value ?? null : null
-        const { user, sessionToken } = presence.attach(socket, identity, { replaceSocketId })
+        const { user, sessionToken } = presence.attach(socket, identity, { replaceSocketId, attentive: payload.visible !== false })
         if (reservation === null) {
             await sendLoggedIn(socket, user, sessionToken)
             return
@@ -333,7 +333,7 @@ export const createSessionHandlers = ({
             await abandon()
             refuse(TOO_MANY_DEVICES)
         }
-        const { user, sessionToken } = presence.attach(socket, identity, { deviceSessionId, replaceSocketId })
+        const { user, sessionToken } = presence.attach(socket, identity, { deviceSessionId, replaceSocketId, attentive: payload.visible !== false })
         let delivered = false
         try {
             delivered = await sendLoggedIn(socket, user, sessionToken, created ? { session: created.token } : {})

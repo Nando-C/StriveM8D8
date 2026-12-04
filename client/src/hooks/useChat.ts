@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from 'react'
+import { createAttentionReporter, isInFront } from '@/lib/attention'
+import { useTappedConversation } from '@/hooks/useTappedConversation'
 import { useSessionLogin } from '@/hooks/useSessionLogin'
 import {
   chatList, groupCandidates, openConversation, peopleList, selectedThread, totalUnread, unreadLabel,
@@ -9,7 +11,8 @@ import { giveBackUploads, uploadsCanBeGivenBack } from '@/lib/giveBack'
 import { sayFarewells } from '@/lib/leaving'
 import { listen } from '@/lib/listen'
 import { UNCONFIRMED } from '@/lib/messages'
-import { useIdleReporter } from '@/lib/useIdleReporter'
+import { answerWhetherInUse, clearNotifications, setAppBadge } from '@/lib/push'
+import { isIdle, useIdleReporter } from '@/lib/useIdleReporter'
 import { positionOf } from '@/lib/positions'
 import { createReadReporter } from '@/lib/readReporter'
 import { ask } from '@/lib/request'
@@ -73,6 +76,13 @@ export const useChat = () => {
 
   // When "read up to here" is actually sent (see readReporter.ts). Created once.
   const [readReporter] = useState(() => createReadReporter(READ_REPORT_INTERVAL_MS))
+  // Whether this page is in front of someone, as the server is told it (see attention.ts).
+  const [attention] = useState(createAttentionReporter)
+  // A notification that was tapped opens its conversation.
+  useTappedConversation(state, dispatch)
+  const loggedIn = connected && state.phase === 'loggedIn'
+  // Whether a message has been sent since the page opened: when notifications are offered.
+  const [hasSent, setHasSent] = useState(false)
   // Registered first: its listeners hear `loggedin` before anything below does.
   const { login, signIn, signInWithSession, becomeAccount, forget, logout } = useSessionLogin(dispatch)
 
@@ -144,8 +154,17 @@ export const useChat = () => {
     }
     // Whether anyone is looking: a conversation open in a hidden tab, or in a window that
     // is behind another, is not being read.
-    const onAttentionChange = () =>
-      dispatch({ type: 'attentionChanged', attentive: document.visibilityState === 'visible' && document.hasFocus() })
+    let wasAttentive = false
+    const onAttentionChange = () => {
+      const attentive = isInFront()
+      dispatch({ type: 'attentionChanged', attentive })
+      attention.look(attentive)
+      // What is being looked at needs no notification saying it is there. (Once per
+      // coming back: a tab brought forward says so twice, as visible and as focused.)
+      if (attentive && !wasAttentive) void clearNotifications()
+      wasAttentive = attentive
+    }
+    const stopAnswering = answerWhetherInUse(() => isInFront() && !isIdle())
     document.addEventListener('visibilitychange', onAttentionChange)
     window.addEventListener('focus', onAttentionChange)
     window.addEventListener('blur', onAttentionChange)
@@ -155,13 +174,20 @@ export const useChat = () => {
 
     return () => {
       stopListening()
+      stopAnswering()
       document.removeEventListener('visibilitychange', onAttentionChange)
       window.removeEventListener('focus', onAttentionChange)
       window.removeEventListener('blur', onAttentionChange)
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pageshow', onPageShow)
     }
-  }, [readReporter])
+  }, [readReporter, attention])
+
+  // Each login is a new connection, which the server takes to be looked at until told otherwise.
+  useEffect(() => {
+    if (loggedIn) attention.loggedIn()
+    else attention.loggedOut()
+  }, [attention, loggedIn, state.loginCount])
 
   // (Re)load the open conversation: when one is selected, and after every (re)login.
   // A conversation selected while offline is loaded as soon as the login completes.
@@ -207,6 +233,8 @@ export const useChat = () => {
   const unread = totalUnread(state)
   useEffect(() => {
     document.title = unread > 0 ? `(${unreadLabel(unread)}) ${BASE_TITLE}` : BASE_TITLE
+    // And on the app's icon, where it is installed and the platform shows a number there.
+    setAppBadge(unread)
   }, [unread])
 
   /** Changes what the user shows. Resolves with the server's answer, for whoever asked to show a refusal. */
@@ -220,7 +248,7 @@ export const useChat = () => {
   }, [])
 
   // Tell the server when nobody is using this page, so that others see "away".
-  useIdleReporter(connected && state.phase === 'loggedIn')
+  useIdleReporter(loggedIn)
 
   const selectConversation = useCallback((conversationId: string) => {
     dispatch({ type: 'conversationSelected', conversationId })
@@ -261,10 +289,10 @@ export const useChat = () => {
   // The other person does not have to be online: the message waits for them.
   // Logged in (again): whatever could not be given back while the connection was down.
   useEffect(() => {
-    uploadsCanBeGivenBack(state.userId, connected && state.phase === 'loggedIn')
-  }, [state.userId, connected, state.phase, state.loginCount])
+    uploadsCanBeGivenBack(state.userId, loggedIn)
+  }, [state.userId, loggedIn, state.loginCount])
 
-  const canSend = connected && state.phase === 'loggedIn' && open !== null && open.counterpart?.gone !== true
+  const canSend = loggedIn && open !== null && open.counterpart?.gone !== true
 
   /** `attachments`: files already uploaded for this conversation, as the message will carry them. */
   const sendMessage = (text: string, attachments: Attachment[] = []) => {
@@ -290,6 +318,7 @@ export const useChat = () => {
         if (error) {
           dispatch({ type: 'sendFailed', conversationId, clientId, reason: UNCONFIRMED })
         } else if (response.ok) {
+          setHasSent(true)
           dispatch({ type: 'sendConfirmed', conversationId, clientId, id: response.id, timestamp: response.timestamp })
         } else {
           dispatch({ type: 'sendFailed', conversationId, clientId, reason: response.message })
@@ -340,6 +369,8 @@ export const useChat = () => {
     thread,
     lastIncoming: state.lastIncoming,
     canSend,
+    /** Whether a message has been sent, and taken by the server, since the page was opened. */
+    hasSent,
     login,
     signIn,
     signInWithSession,

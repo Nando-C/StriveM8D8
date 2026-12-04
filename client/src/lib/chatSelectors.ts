@@ -14,6 +14,14 @@ export interface Counterpart {
   gone: boolean
 }
 
+/** A conversation the user has muted: until then, or (`null`) until they say otherwise. */
+export interface Muted {
+  until: number | null
+}
+
+/** Whether a mute still holds: one for a while ends by itself. */
+export const isMutedNow = (muted: Muted | null, now = Date.now()) => muted !== null && (muted.until === null || muted.until > now)
+
 /** One row of the Chats list. */
 export interface ChatEntry {
   id: string
@@ -33,6 +41,8 @@ export interface ChatEntry {
   /** Groups: the other members' names, for the avatar. `null` for a direct chat. */
   memberNames: string[] | null
   unread: number
+  /** The user's own mute of it, if any: no notifications from here. */
+  muted: Muted | null
   /** When the conversation was last active, for ordering. */
   activeAt: number
 }
@@ -121,6 +131,7 @@ export const chatList = (state: Pick<ChatState, 'threads' | 'onlineUsers' | 'use
         previewFrom: group && text && !previewOwn ? (shownLast?.fromName ?? null) : null,
         memberNames: group ? otherNames(state, thread) : null,
         unread: thread.unread,
+        muted: ownMember(thread.summary, state.userId)?.muted ?? null,
         activeAt: activeAt(state, thread, local),
       }
     })
@@ -221,6 +232,9 @@ export interface OpenConversation {
   kind: UserKind | null
   /** `null` for a direct chat. */
   group: OpenGroup | null
+  /** Whether the server holds it yet: one in which nothing has been said exists only here. */
+  stored: boolean
+  muted: Muted | null
 }
 
 const openGroup = (state: OpenState, thread: Thread): OpenGroup | null => {
@@ -259,5 +273,7 @@ export const openConversation = (state: OpenState): OpenConversation | null => {
       : appearanceOf(state.onlineUsers.find(user => user.userId === counterpart.userId))),
     kind: counterpart === null ? null : kindOf(state, counterpart.userId),
     group: openGroup(state, thread),
+    stored: thread.summary !== null,
+    muted: ownMember(thread.summary, state.userId)?.muted ?? null,
   }
 }

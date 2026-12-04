@@ -5,6 +5,7 @@ import { MAX_ATTACHMENTS_PER_MESSAGE, createAttachments, createFileHandlers } fr
 import { createGroupHandlers } from './groups.js'
 import { createMessageHandlers } from './messages.js'
 import { createPresence } from './presence.js'
+import { createPushHandlers } from './push.js'
 import { createSessionHandlers } from './session.js'
 import { createStatusHandlers } from './status.js'
 
@@ -13,13 +14,16 @@ import { createStatusHandlers } from './status.js'
 // session.js (who somebody is), messages.js (conversations and what is said in them),
 // groups.js (making a group and changing who is in it), files.js (attachments),
 // calls.js (ringing someone, and what two browsers say to set a call up),
-// status.js (what a user chooses to show), presence.js (who is connected, and who can see it). Returns read access to the public view of who is
-// online, and the hourly housekeeping routine.
+// push.js (notifications for whoever is not looking), status.js (what a user chooses to
+// show), presence.js (who is connected, and who can see it). Returns read access to the
+// public view of who is online, and the hourly housekeeping routine.
 export const registerSocketHandlers = (io, settings, { storage = null } = {}) => {
     const presence = createPresence(io, { demoBot: settings.demoBot })
     const rateLimiter = createRateLimiter()
     const attachments = createAttachments({ storage, settings })
-    const messages = createMessageHandlers({ io, presence, settings, rateLimiter, attachments })
+    // Push notifications, where the deployment has a key pair to sign them with.
+    const push = createPushHandlers({ presence, settings, rateLimiter })
+    const messages = createMessageHandlers({ io, presence, settings, rateLimiter, attachments, notify: push.notify, withdraw: push.withdraw })
     const files = createFileHandlers({ presence, settings, rateLimiter, attachments, messages })
     const groups = createGroupHandlers({
         presence, settings, rateLimiter, messages, onConversationDeleted: attachments.conversationDeleted,
@@ -44,7 +48,9 @@ export const registerSocketHandlers = (io, settings, { storage = null } = {}) =>
         onIdentityRemoved: async userId => {
             await messages.identityRemoved(userId)
             await groups.identityRemoved(userId)
+            await push.identityRemoved(userId)
         },
+        onSessionsEnded: push.sessionsEnded,
         onConversationsListed: messages.listDelivered,
         onLoggedIn: calls.socketJoined,
     })
@@ -57,6 +63,7 @@ export const registerSocketHandlers = (io, settings, { storage = null } = {}) =>
         groups.registerOn(socket)
         files.registerOn(socket)
         calls.registerOn(socket)
+        push.registerOn(socket)
         status.registerOn(socket)
 
         socket.on('disconnect', () => {
@@ -73,6 +80,8 @@ export const registerSocketHandlers = (io, settings, { storage = null } = {}) =>
     return {
         getOnlineUsers: presence.getOnlineUsers,
         runMaintenance: session.runMaintenance,
+        // Hourly too: push subscriptions whose device session has lapsed.
+        sweepPushSubscriptions: push.sweep,
         // Files have housekeeping of their own: every five minutes, uploads that were
         // reserved and never sent; every hour, files whose message has expired.
         sweepPendingUploads: attachments.sweepPending,
