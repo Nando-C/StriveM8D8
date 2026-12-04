@@ -103,7 +103,12 @@ export interface ResumeLoginPayload {
   sessionToken?: string
 }
 
-export type LoginPayload = GuestLoginPayload | PasswordLoginPayload | ResumeLoginPayload
+/**
+ * `visible: false`: the page is logging in behind something (a background tab, another
+ * window). The server takes a new connection to be looked at unless told so here, or
+ * later by `setAttention`.
+ */
+export type LoginPayload = (GuestLoginPayload | PasswordLoginPayload | ResumeLoginPayload) & { visible?: boolean }
 
 export interface RegisterPayload {
   username: string
@@ -223,6 +228,40 @@ export interface Features {
   maxFilesPerMessage?: number
 }
 
+// ---------- notifications
+
+/**
+ * What a push carries, from the server to the service worker (`public/sw.js`, which is
+ * a plain script and cannot import this: keep the two in step).
+ */
+export interface PushPayload {
+  title: string
+  body: string
+  /** What notifications replace one another by: the conversation. */
+  tag: string
+  /** Absent on a test notification. */
+  conversationId?: string
+  messageId?: string
+  /** The message was deleted: this takes its notification's place, quietly. */
+  withdrawn?: true
+  /** Asked for from the Notifications dialog: shown even with the app in front. */
+  test?: true
+}
+
+/** A browser's push subscription, as `PushSubscription.toJSON()` gives it. */
+export interface PushSubscriptionPayload {
+  /** Where its push service takes notifications for it. */
+  endpoint: string
+  keys: { p256dh: string; auth: string }
+}
+
+/** `mute: true` with `forMinutes` (1 minute to a week) mutes for that long; without, until unmuted. */
+export interface MuteConversationPayload {
+  conversationId: string
+  mute: boolean
+  forMinutes?: number | null
+}
+
 // ---------- calls
 //
 // The sound and pictures of a call go from one browser to the other; what goes through
@@ -340,6 +379,11 @@ export interface ConversationMember {
   gone?: true
   /** The demo bot: it has no device, and in a group reads only what is addressed to it. */
   bot?: true
+  /**
+   * Only ever on the user's own entry: they have muted this conversation — until then
+   * (milliseconds since the epoch), or until they say otherwise (`null`).
+   */
+  muted?: { until: number | null }
 }
 
 export interface LastMessage {
@@ -533,6 +577,15 @@ export interface ClientToServerEvents {
   setStatus: (payload: SetStatusPayload, ack: (response: Ack<OwnStatus>) => void) => void
   /** Nobody has used this page for a while / somebody is using it again. */
   setIdle: (payload: { idle: boolean }, ack: (response: Ack) => void) => void
+  /** This page is in front of someone (visible, in the window that has focus) — or no longer is. */
+  setAttention: (payload: { visible: boolean }, ack: (response: Ack) => void) => void
+  /** Accounts only: this browser wants notifications. Asked again at each login, which keeps it current. */
+  'push:subscribe': (payload: { subscription: PushSubscriptionPayload }, ack: (response: Ack) => void) => void
+  'push:unsubscribe': (payload: { endpoint: string }, ack: (response: Ack) => void) => void
+  /** Sends a notification to this device. `expired`: it is not subscribed (any more). */
+  'push:test': (payload: NoPayload, ack: (response: { ok: true } | { ok: false; message: string; expired?: boolean }) => void) => void
+  /** The answer is `conversationUpdated`, on every device of the user's. */
+  muteConversation: (payload: MuteConversationPayload, ack: (response: Ack) => void) => void
   /** "I have read this conversation up to here." */
   markRead: (payload: MarkReadPayload, ack: (response: Ack) => void) => void
   /** One's own messages only. */

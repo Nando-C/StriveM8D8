@@ -8,6 +8,7 @@
 // Playwright starts this through `webServer` and stops it when the run ends.
 
 import { spawn } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -81,6 +82,14 @@ const waitFor = async (url, what, timeoutMs = 60_000) => {
 
 const uploads = path.join(here, '.build', `uploads-${name}`)
 
+// A key pair for signing push notifications, made for this run and gone with it: the two
+// halves as the push standard writes them (the public point uncompressed, the private number).
+const vapidKeys = () => {
+    const { x, y, d } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ format: 'jwk' })
+    const point = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')])
+    return { VAPID_PUBLIC_KEY: point.toString('base64url'), VAPID_PRIVATE_KEY: d, VAPID_SUBJECT: 'https://strive-chat.invalid' }
+}
+
 try {
     await rm(uploads, { recursive: true, force: true })
     // Given a minute to start rather than the default ten seconds: two of these start
@@ -98,9 +107,11 @@ try {
             SIGNUP_BOOTSTRAP_CODE: '', MEMBER_DIRECTORY: '', TRUSTED_PROXY_HOPS: '',
             FILE_STORAGE: '', UPLOAD_MAX_FILE_MB: '', UPLOAD_MAX_USER_MB_PER_DAY: '',
             UPLOAD_MAX_ADDRESS_MB_PER_DAY: '', UPLOAD_MAX_TOTAL_MB: '',
+            VAPID_PUBLIC_KEY: '', VAPID_PRIVATE_KEY: '', VAPID_SUBJECT: '',
             // Where a profile with local file storage keeps its files: emptied at each start.
             FILE_STORAGE_DIR: uploads,
             ...profile.env,
+            ...(profile.push ? vapidKeys() : {}),
             PORT: String(profile.serverPort),
             FRONTEND_URL: clientUrl(name),
             MONGO_CONNECTION: `${mongo.getUri()}strive-chat-e2e`,

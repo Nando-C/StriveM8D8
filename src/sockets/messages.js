@@ -52,7 +52,7 @@ const messageView = (message, forUserId) => ({
     clientId: message.from === forUserId ? message.clientId ?? null : null,
 })
 
-export const createMessageHandlers = ({ io, presence, settings, rateLimiter, attachments }) => {
+export const createMessageHandlers = ({ io, presence, settings, rateLimiter, attachments, notify = async () => {}, withdraw = async () => {} }) => {
     const allowed = rateLimiter.perSocket(RATE_LIMITS)
 
     // Where a member stands is news only to whoever wrote what they have now received or
@@ -297,6 +297,9 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                 }
             }
         }
+        // Whoever is not looking at the app may be sent a push notification. Not waited
+        // for: reaching a push service is no part of sending a message. (It never rejects.)
+        void notify(current, saved)
         // A conversation nobody has seen before is then described to each member in full
         // (who is in it, and their own unread count). It follows the message on purpose:
         // whatever a client worked out from the message alone, this replaces.
@@ -535,7 +538,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                     return fail(UNKNOWN_MESSAGE)
                 }
                 const deleted = await Message.findOneAndUpdate(
-                    own, { $set: { kind: 'deleted' }, $unset: { text: 1, attachments: 1, clientId: 1 } },
+                    own, { $set: { kind: 'deleted' }, $unset: { text: 1, attachments: 1, clientId: 1, pushedTo: 1 } },
                 ).lean()
                 if (!deleted) return fail(UNKNOWN_MESSAGE)
                 if (deleted.attachments?.length > 0) await attachments.discardOfMessage(payload.id)
@@ -554,6 +557,8 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                     presence.tell(readers, 'messageDeleted', { conversationId, id: payload.id })
                     // Each member's view again: the preview, and an unread count that no longer includes it.
                     await tellMembers(current).catch(error => console.error("failed to describe a conversation:", error.name))
+                    // And whoever was sent a notification of it (never waited for).
+                    void withdraw(current, deleted)
                 }
                 reply({ ok: true })
             } catch (error) {

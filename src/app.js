@@ -88,7 +88,7 @@ export const createApp = (options = {}) => {
         next(error)
     })
 
-    const { getOnlineUsers, runMaintenance, sweepPendingUploads, sweepExpiredFiles, hasherStats, leaveCall, closeCalls } =
+    const { getOnlineUsers, runMaintenance, sweepPendingUploads, sweepExpiredFiles, sweepPushSubscriptions, hasherStats, leaveCall, closeCalls } =
         registerSocketHandlers(io, settings, { storage })
     // (Calls are kept in memory, with timers: they stop with the server.)
     server.on('close', closeCalls)
@@ -98,6 +98,7 @@ export const createApp = (options = {}) => {
     const housekeeping = setInterval(() => {
         runMaintenance().catch(error => console.error("housekeeping failed:", error.name))
         sweepExpiredFiles().catch(error => console.error("sweeping files failed:", error.name))
+        sweepPushSubscriptions().catch(error => console.error("sweeping push subscriptions failed:", error.name))
     }, SWEEP_EXPIRED_EVERY_MS)
     housekeeping.unref()
     server.on('close', () => clearInterval(housekeeping))
@@ -127,5 +128,5 @@ export const createApp = (options = {}) => {
         res.status(status).json({ message: err.message })
     })
 
-    return { app, server, io, runMaintenance, sweepPendingUploads, sweepExpiredFiles, hasherStats }
+    return { app, server, io, runMaintenance, sweepPendingUploads, sweepExpiredFiles, sweepPushSubscriptions, hasherStats }
 }

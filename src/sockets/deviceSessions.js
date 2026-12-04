@@ -12,7 +12,7 @@ const MAX_SESSIONS_PER_ACCOUNT = 20
 const cleanLabel = value =>
     (typeof value === 'string' ? value : '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, MAX_LABEL_LENGTH)
 
-export const createDeviceSessions = ({ presence }) => {
+export const createDeviceSessions = ({ presence, onEnded = async () => {} }) => {
     // When a device session ("s:<id>") or everything a user had proved ("u:<userId>") was
     // last revoked. A login that began before that moment must not complete after it.
     const revokedAt = new Map()
@@ -43,6 +43,12 @@ export const createDeviceSessions = ({ presence }) => {
         const now = Date.now()
         for (const id of ids) revokedAt.set(`s:${id}`, now)
         await Session.deleteMany({ _id: { $in: sessions.map(session => session._id) } })
+        // What belonged to those devices goes with them (their push subscriptions). Tidying
+        // up: if it fails, the devices are signed out all the same, and housekeeping
+        // finds what was left.
+        if (ids.size > 0) {
+            await onEnded([...ids]).catch(error => console.error("failed to tidy up after ended sessions:", error?.name))
+        }
 
         const user = presence.users.get(userId)
         if (user) presence.revoke(user, { reason, only: entry => ids.has(entry.deviceSessionId), except: exceptSocketId })

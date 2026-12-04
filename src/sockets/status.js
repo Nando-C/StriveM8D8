@@ -13,6 +13,8 @@ const RATE_LIMITS = {
     setStatus: { limit: 10, windowMs: 10_000 },
     // Sent when someone starts or stops using the page: a few a minute at most.
     setIdle: { limit: 30, windowMs: 10_000 },
+    // Sent when the page comes to the front or goes behind something.
+    setAttention: { limit: 30, windowMs: 10_000 },
 }
 
 /** A user's own status, as only they are told it. */
@@ -140,6 +142,20 @@ export const createStatusHandlers = ({ presence, rateLimiter, onVisibleAgain = a
             presence.update(user, changing => {
                 changing.sockets.get(socket.id).idle = payload.idle
             })
+            reply({ ok: true })
+        })
+
+        // "This page is in front of someone" / "it is not": hidden, or in a window behind
+        // another. Nobody else is told. It decides one thing — whether a message is worth
+        // a push notification to this user's devices (see push.js). In memory only.
+        socket.on('setAttention', (rawPayload, rawAck) => {
+            const { payload, reply, fail } = withAck(rawPayload, rawAck)
+            if (!allowed(socket, 'setAttention')) return fail(SLOW_DOWN)
+            if (!isObject(payload) || typeof payload.visible !== 'boolean') return fail('Invalid request')
+            const user = presence.bySocket.get(socket.id)
+            if (!user) return fail(NOT_LOGGED_IN)
+
+            user.sockets.get(socket.id).attentive = payload.visible
             reply({ ok: true })
         })
     }

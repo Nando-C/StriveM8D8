@@ -1,3 +1,5 @@
+import { isPushKey } from './push.js'
+
 // Everything that differs between deployments, in one place. `createApp()` takes these as
 // options (so tests can run several configurations in one process) and `src/index.js`
 // reads them from the environment.
@@ -55,6 +57,10 @@ const DEFAULTS = Object.freeze({
     callGraceMs: 15_000,
     /** The longest a call may last. */
     callMaxMs: 60 * 60_000,
+    /** The key pair pushes are signed with: { publicKey, privateKey, subject }. null: no push notifications. */
+    vapid: null,
+    /** For tests: what sends a push, in place of the real sender (see push.js). */
+    pushSender: null,
 })
 
 // Per client address, because a new socket costs nothing: each of these writes to the
@@ -82,6 +88,9 @@ export const resolveSettings = (options = {}) => {
     settings.uploadMaxAddressMbPerDay ??= settings.uploadMaxUserMbPerDay * 4
     if (settings.turn !== null && !(settings.turn?.keyId && settings.turn.apiToken)) {
         throw new TypeError('turn needs keyId and apiToken')
+    }
+    if (settings.vapid !== null && !(settings.vapid?.publicKey && settings.vapid.privateKey && settings.vapid.subject)) {
+        throw new TypeError('vapid needs publicKey, privateKey and subject')
     }
     settings.adminUsernames = [...settings.adminUsernames]
     settings.bootstrapCode = settings.bootstrapCode || null
@@ -167,5 +176,26 @@ export const settingsFromEnv = (env, warn = console.warn) => {
     if (env.TURN_KEY_ID && env.TURN_API_TOKEN) settings.turn = { keyId: env.TURN_KEY_ID, apiToken: env.TURN_API_TOKEN }
     else if (env.TURN_KEY_ID || env.TURN_API_TOKEN) warn(" ⚠️  TURN_KEY_ID and TURN_API_TOKEN go together: calls are set up without a relay")
 
+    // Push notifications: a key pair of the deployment's own, and who to say it is. All
+    // three, each of the right shape, or none — a pair that cannot sign would only fail later.
+    const vapid = { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: (env.VAPID_SUBJECT ?? '').trim() }
+    if (vapid.publicKey || vapid.privateKey || vapid.subject) {
+        if (!isPushKey(vapid.publicKey, 65) || !isPushKey(vapid.privateKey, 32)) {
+            warn(" ⚠️  VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not a key pair as `web-push generate-vapid-keys` prints one: push notifications are off")
+        } else if (!isHttpsUrl(vapid.subject)) {
+            warn(" ⚠️  VAPID_SUBJECT is not an https: address: push notifications are off")
+        } else {
+            settings.vapid = vapid
+        }
+    }
+
     return settings
+}
+
+const isHttpsUrl = value => {
+    try {
+        return new URL(value).protocol === 'https:'
+    } catch {
+        return false
+    }
 }

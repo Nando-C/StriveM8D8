@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, type Dispatch } from 'react'
 import type { ChatAction } from '@/lib/chatState'
 import { deviceLabel } from '@/lib/device'
 import { listen } from '@/lib/listen'
+import { isInFront } from '@/lib/attention'
+import { clearNotifications, dropPushSubscription } from '@/lib/push'
 import { ask } from '@/lib/request'
 import {
   clearAccount, clearSession, loadAccount, loadReservation, saveAccount, saveReservation, saveSession,
@@ -53,7 +55,9 @@ export const useSessionLogin = (dispatch: Dispatch<ChatAction>) => {
     awaitingLogin.current = true
     loginSentOn.current = socket.id ?? null
     dispatch({ type: 'loginRequested' })
-    socket.emit('login', payload)
+    // (Said with the login itself: a message that arrives the moment after is then
+    // pushed to a page nobody is looking at, rather than held back for it.)
+    socket.emit('login', isInFront() ? payload : { ...payload, visible: false })
   }, [dispatch])
 
   /** This tab is nobody now. (What the screen is told, and what else is forgotten, is the caller's.) */
@@ -217,6 +221,12 @@ export const useSessionLogin = (dispatch: Dispatch<ChatAction>) => {
     // Sent while still logged in; the answer is not waited for. Offline, the device is
     // signed out here regardless, and its session ends on the server when it expires.
     if (socket.connected) void ask('logout', {})
+    // An account's notifications come to this browser: it stops taking them, and with
+    // them whatever is on screen — offline the server goes on believing in this device.
+    if (session.current?.kind === 'account') {
+      void dropPushSubscription()
+      void clearNotifications()
+    }
     forget()
   }, [forget])
 

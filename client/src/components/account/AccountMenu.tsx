@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import {
-  ChevronsUpDown, HardDrive, KeyRound, LogOut, MessageSquareText, MonitorSmartphone, Trash2, UserPlus, UserRoundPlus,
+  Bell, ChevronsUpDown, HardDrive, KeyRound, LogOut, MessageSquareText, MonitorSmartphone, Trash2, UserPlus, UserRoundPlus,
 } from 'lucide-react'
 import {
   ChangePasswordDialog, CreateAccountDialog, DeleteAccountDialog, DevicesDialog, InvitationsDialog,
 } from '@/components/account/AccountDialogs'
 import { StatusDialog } from '@/components/account/StatusDialog'
+import { NotificationsDialog } from '@/components/push/NotificationsDialog'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { UserAvatar } from '@/components/UserAvatar'
+import type { Push, PushState } from '@/hooks/usePush'
 import { formatBytes } from '@/lib/files'
 import { ask } from '@/lib/request'
 import type { ServerConfig } from '@/lib/serverConfig'
@@ -33,15 +35,23 @@ export interface AccountMenuProps {
   onBecameAccount: (session: string, admin: boolean) => void
   onLogout: () => void
   onDeleted: () => void
+  /** Notifications on this device. Absent, or `unavailable`: there is nothing to offer. */
+  notifications: Push
 }
 
-type Open = 'status' | 'create' | 'devices' | 'password' | 'invite' | 'delete' | null
+type Open = 'status' | 'create' | 'devices' | 'password' | 'invite' | 'delete' | 'notifications' | null
+
+// The state of notifications on this device, in a word beside the menu entry.
+const PUSH_WORD: Record<PushState, string> = {
+  unavailable: '', on: 'On', off: 'Off', blocked: 'Blocked', 'ios-tab': 'Not set up', unsupported: 'Not supported',
+}
 
 const KIND_LABEL: Record<IdentityKind, string> = { guest: 'Guest', account: 'Account' }
 
 /** The signed-in user's entry at the top of the sidebar, and everything they can do about themselves. */
 export function AccountMenu({
   username, kind, admin, files = false, config, online, ownStatus, onSetStatus, onBecameAccount, onLogout, onDeleted,
+  notifications,
 }: AccountMenuProps) {
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
@@ -121,6 +131,12 @@ export function AccountMenu({
               <DropdownMenuItem disabled={!online} onSelect={() => setOpen('password')}>
                 <KeyRound aria-hidden="true" /> Change password
               </DropdownMenuItem>
+              {notifications.state !== 'unavailable' && (
+                <DropdownMenuItem onSelect={() => setOpen('notifications')}>
+                  <Bell aria-hidden="true" /> Notifications
+                  <span className="ml-auto text-xs text-muted-foreground">{PUSH_WORD[notifications.state]}</span>
+                </DropdownMenuItem>
+              )}
               {admin && (
                 <DropdownMenuItem disabled={!online} onSelect={() => setOpen('invite')}>
                   <UserPlus aria-hidden="true" /> Invite someone
@@ -162,6 +178,9 @@ export function AccountMenu({
       {open === 'devices' && <DevicesDialog onClose={close} />}
       {open === 'password' && <ChangePasswordDialog username={username} onClose={close} />}
       {open === 'invite' && <InvitationsDialog onClose={close} />}
+      {open === 'notifications' && (
+        <NotificationsDialog push={notifications} online={online} onClose={close} />
+      )}
       {open === 'delete' && <DeleteAccountDialog username={username} onDeleted={onDeleted} onClose={close} />}
     </>
   )

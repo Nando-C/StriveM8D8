@@ -23,7 +23,7 @@ export function CallButtons({ unavailable, onCall }: CallButtonsProps) {
     </Button>
   )
   return (
-    <div className="ml-auto flex items-center gap-1">
+    <div className="flex items-center gap-1">
       {button('audio', 'Voice call', Phone)}
       {button('video', 'Video call', Video)}
     </div>

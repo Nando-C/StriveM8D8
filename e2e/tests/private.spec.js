@@ -112,5 +112,6 @@ test('nothing about the members is public', async ({ request }) => {
 
     expect((await request.get(`${server}/online-users`)).status()).toBe(404)
     const config = await (await request.get(`${server}/config`)).json()
-    expect(config).toEqual({ signup: 'invite', guests: false, protocol: 2 })
+    // (This deployment has no push keys: no notifications, and no key to give out.)
+    expect(config).toEqual({ signup: 'invite', guests: false, protocol: 2, push: false })
 })
