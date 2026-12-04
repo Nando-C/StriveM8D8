@@ -213,6 +213,9 @@ describe('calling someone', () => {
         const bob = await guest('bob')
         const first = await invite(alice.socket, bob)
         expect(await ask(alice.socket, 'call:end', { callId: first.callId })).toEqual({ ok: true })
+        // (A call's line is written after the answer: the first is waited for, or the
+        // two may be written in either order.)
+        await callLines(1)
         const second = await invite(alice.socket, bob)
         expect(await ask(bob.socket, 'call:end', { callId: second.callId })).toEqual({ ok: true })
 
@@ -351,6 +354,8 @@ describe('a call that cannot begin', () => {
         expect(await invite(carol.socket, alice)).toEqual({ ok: false, message: 'They are in another call', reason: 'busy' })
         // Someone in a call cannot begin another.
         expect(await invite(alice.socket, carol)).toEqual({ ok: false, message: 'You are already in a call', reason: 'in-call' })
+        // (Each refusal's line is written after its answer: those two first.)
+        await callLines(2)
         await ask(bob.socket, 'setStatus', { status: 'invisible' })
         expect((await invite(carol.socket, bob)).reason).toBe('unavailable')
 
@@ -579,6 +584,7 @@ describe('a connection lost during a call', () => {
         expect(await ask(phone, 'revokeSession', { id: other.id })).toEqual({ ok: true })
 
         expect(await ended).toEqual({ callId, reason: 'ended' })
+        await callLines(1)
 
         // And a call still ringing whose caller signs out was cancelled.
         const carol = await account('carol')
