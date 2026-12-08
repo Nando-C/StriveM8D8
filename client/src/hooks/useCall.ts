@@ -8,6 +8,7 @@ import { createQualityMeter, QUALITY_PERIOD_MS } from '@/lib/call/quality'
 import { allowSound, flashTitle, startRingtone } from '@/lib/call/ringing'
 import { onLeaving } from '@/lib/leaving'
 import { listen } from '@/lib/listen'
+import { answerWhetherCallIsOver, callDealtWith } from '@/lib/push'
 import { ask } from '@/lib/request'
 import { socket } from '@/lib/socket'
 import type { CallMedia, CallSignal, IceServer, NamedUser } from '@/types/protocol'
@@ -227,6 +228,9 @@ export const useCall = ({ online, loginCount, signedIn }: Options) => {
       if (connected && live.current?.callId === callId) live.current.peer?.restart()
     })
     on('call:ended', ({ callId, reason }) => {
+      // (The server's word that it rings no more — not this page's own letting go of it,
+      // as when its connection drops: then the call, and its notification, go on.)
+      void callDealtWith(callId)
       if (live.current?.callId === callId) over({ type: 'ended', callId, reason })
     })
   }), [begin, over])
@@ -321,6 +325,8 @@ export const useCall = ({ online, loginCount, signedIn }: Options) => {
 
   // The page may make sound once the user has touched it.
   useEffect(() => allowSound(), [])
+  // And the service worker is told, when it asks, of a call already dealt with here.
+  useEffect(() => answerWhetherCallIsOver(), [])
 
   // A call makes itself heard at both ends while it rings, and an incoming one is seen from another tab.
   const ringing = ringingAs(state)
@@ -397,6 +403,10 @@ export const useCall = ({ online, loginCount, signedIn }: Options) => {
     if (!(await openInto(current, video))) return
 
     const answer = await ask('call:accept', { callId })
+    // Taken, here or on another device: the notification that announced it has done its
+    // work. (The server tells the user's other devices so, but not the one that answered.
+    // Not before this: a call that could not be taken here goes on ringing.)
+    if (callId !== null && (answer.ok || answer.reason === 'answered-elsewhere')) void callDealtWith(callId)
     if (live.current !== current) return
     if (!answer.ok) {
       // Taken on another of the user's devices: it goes on there, and there is nothing to say here.
@@ -410,7 +420,10 @@ export const useCall = ({ online, loginCount, signedIn }: Options) => {
   const hangUp = useCallback(() => {
     const current = live.current
     if (current === null) return
-    if (current.callId !== null) void ask('call:end', { callId: current.callId })
+    if (current.callId !== null) {
+      void ask('call:end', { callId: current.callId })
+      void callDealtWith(current.callId)
+    }
     over({ type: 'hungUp' })
   }, [over])
 

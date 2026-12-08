@@ -8,7 +8,7 @@ import { ensureMessageIndexes } from './models/message.js'
 import { settingsFromEnv } from './settings.js'
 
 const settings = settingsFromEnv(process.env)
-const { app, server } = createApp(settings)
+const { app, server, closeCalls } = createApp(settings)
 
 const port = process.env.PORT || 3001
 
@@ -46,6 +46,15 @@ console.table(listEndpoints(app))
 server.listen(port, () => {
     console.log(" ✅  Server is running on port: " + port)
 })
+// Asked to stop (a deployment replacing this process): a call that is ringing someone
+// through a notification is said to have been missed first — nothing else would ever
+// take that notification down. Not waited for long.
+const STOP_WAIT_MS = 10_000
+process.once('SIGTERM', () => {
+    setTimeout(() => process.exit(0), STOP_WAIT_MS).unref()
+    closeCalls().finally(() => process.exit(0))
+})
+
 server.on('error', (error) => {
     console.error(" 🚫 Server could not start: ", error)
     // Exit instead of lingering: the database connection would otherwise keep a

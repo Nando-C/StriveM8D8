@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Bell, BellOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { formatDay, formatTime } from '@/lib/format'
 import { ask } from '@/lib/request'
@@ -16,6 +17,8 @@ interface MuteMenuProps {
   conversationId: string
   /** Until when it is muted (`until: null` — until unmuted); `null` if it is not. */
   muted: Muted | null
+  /** In a group, what the user is notified of; `null` between two people, where there is no such choice. */
+  about: 'all' | 'mentions' | null
   online: boolean
 }
 
@@ -33,10 +36,11 @@ const untilLabel = (until: number | null, now = Date.now()) => {
 
 /**
  * Notifications from one conversation: off for a while, off until turned back on, or on
- * again. Nothing is changed here in advance — the server's answer arrives as the
+ * again — and, in a group, for everything or only for what names the user. Nothing is
+ * changed here in advance — the server's answer arrives as the
  * conversation itself, on every device.
  */
-export function MuteMenu({ conversationId, muted, online }: MuteMenuProps) {
+export function MuteMenu({ conversationId, muted, about, online }: MuteMenuProps) {
   const [error, setError] = useState<string | null>(null)
   // (A mute for a while ends by itself: shown as over when it is.)
   useLapse([muted?.until])
@@ -47,10 +51,17 @@ export function MuteMenu({ conversationId, muted, online }: MuteMenuProps) {
     return () => clearTimeout(timer)
   }, [error])
 
+  const said = (answer: { ok: true } | { ok: false; message: string }) => {
+    if (!answer.ok) setError(answer.message)
+  }
   const set = async (payload: { mute: boolean; forMinutes?: number | null }) => {
     setError(null)
-    const answer = await ask('muteConversation', { conversationId, ...payload })
-    if (!answer.ok) setError(answer.message)
+    said(await ask('muteConversation', { conversationId, ...payload }))
+  }
+  const notifyAbout = async (chosen: string) => {
+    if (chosen !== 'all' && chosen !== 'mentions') return
+    setError(null)
+    said(await ask('notifyAbout', { conversationId, about: chosen }))
   }
 
   const label = on ? 'Notifications are muted' : 'Mute notifications'
@@ -76,6 +87,16 @@ export function MuteMenu({ conversationId, muted, online }: MuteMenuProps) {
               {choice.label}
             </DropdownMenuItem>
           ))}
+          {about !== null && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={about} onValueChange={chosen => void notifyAbout(chosen)}>
+                <DropdownMenuRadioItem value="all">All messages</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="mentions">Only @mentions of me</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {/* Nothing was changed in advance, so a refusal would otherwise look like nothing at all. */}

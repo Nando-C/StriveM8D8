@@ -29,9 +29,9 @@ export const registerSocketHandlers = (io, settings, { storage = null } = {}) =>
         presence, settings, rateLimiter, messages, onConversationDeleted: attachments.conversationDeleted,
     })
     const calls = createCallHandlers({
-        presence, settings, rateLimiter, messages,
+        presence, settings, rateLimiter, messages, push,
         // Relay credentials are made to outlast the longest call there can be.
-        iceServers: createIceServers({ turn: settings.turn, ttlSeconds: (settings.callMaxMs + settings.callRingTimeoutMs) / 1000 + 600 }),
+        iceServers: createIceServers({ turn: settings.turn, ttlSeconds: (settings.callMaxMs + Math.max(settings.callRingTimeoutMs, settings.callPushRingTimeoutMs)) / 1000 + 600 }),
     })
     // A socket that stops being logged in — closed, logged out, replaced — leaves its call.
     // (A socket whose connection merely dropped has been through `socketGone` by then — see `disconnect` below.)

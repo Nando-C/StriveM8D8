@@ -246,6 +246,14 @@ export interface PushPayload {
   withdrawn?: true
   /** Asked for from the Notifications dialog: shown even with the app in front. */
   test?: true
+  /**
+   * About a call: `incoming` (it is ringing — the notification stays until dealt with),
+   * `missed` (takes the ringing one's place) or `over` (answered or declined on another
+   * device: the ringing one is taken away).
+   */
+  call?: 'incoming' | 'missed' | 'over'
+  /** Which call that is: what became of one call never replaces another's ringing. */
+  callId?: string
 }
 
 /** A browser's push subscription, as `PushSubscription.toJSON()` gives it. */
@@ -260,6 +268,12 @@ export interface MuteConversationPayload {
   conversationId: string
   mute: boolean
   forMinutes?: number | null
+}
+
+/** In a group: notifications for everything said there, or only for what names the user ("@name"). */
+export interface NotifyAboutPayload {
+  conversationId: string
+  about: 'all' | 'mentions'
 }
 
 // ---------- calls
@@ -384,6 +398,8 @@ export interface ConversationMember {
    * (milliseconds since the epoch), or until they say otherwise (`null`).
    */
   muted?: { until: number | null }
+  /** Only ever on the user's own entry, in a group: notified only of messages that name them. */
+  notify?: 'mentions'
 }
 
 export interface LastMessage {
@@ -586,6 +602,7 @@ export interface ClientToServerEvents {
   'push:test': (payload: NoPayload, ack: (response: { ok: true } | { ok: false; message: string; expired?: boolean }) => void) => void
   /** The answer is `conversationUpdated`, on every device of the user's. */
   muteConversation: (payload: MuteConversationPayload, ack: (response: Ack) => void) => void
+  notifyAbout: (payload: NotifyAboutPayload, ack: (response: Ack) => void) => void
   /** "I have read this conversation up to here." */
   markRead: (payload: MarkReadPayload, ack: (response: Ack) => void) => void
   /** One's own messages only. */

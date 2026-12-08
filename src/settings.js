@@ -53,6 +53,10 @@ const DEFAULTS = Object.freeze({
     turn: null,
     /** How long a call rings before it is missed. */
     callRingTimeoutMs: 30_000,
+    /** The same, for someone a notification has to bring to the app first. */
+    callPushRingTimeoutMs: 45_000,
+    /** The time within which one caller may try the same person who is not there twice, and no more. */
+    callRetryMs: 120_000,
     /** How long a device whose connection dropped has to come back to its call. */
     callGraceMs: 15_000,
     /** The longest a call may last. */

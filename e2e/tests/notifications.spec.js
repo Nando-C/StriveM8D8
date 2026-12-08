@@ -1,5 +1,5 @@
 import { expect, test } from './test.js'
-import { bubbles, chat, createAccount, joinAsGuest, menuButton, openApp, person, send, signedInAs, unique } from './helpers.js'
+import { bubbles, chat, createAccount, createGroup, joinAsGuest, menuButton, openApp, person, send, signedInAs, unique } from './helpers.js'
 
 // Notifications, as far as a browser under test can go: the app is installable, an
 // account is offered them and a guest is not, a conversation can be muted, and the
@@ -97,6 +97,34 @@ test('a browser that refuses notifications is told where that can be changed', a
     const dialog = ana.getByRole('dialog', { name: 'Notifications' })
     await expect(dialog).toContainText('Notifications are blocked for this site in the browser’s settings.')
     await expect(dialog.getByRole('button', { name: /Turn on/ })).toHaveCount(0)
+    expect(ana.consoleErrors).toEqual([])
+})
+
+test('in a group, an account chooses to be told only of what names it, and the choice is kept', async ({ browser }) => {
+    const { ana, name, friendName } = await accountAndGuest(browser)
+    const group = unique('Rome')
+    await createGroup(ana, group, friendName)
+    await chat(ana, group).click()
+
+    await muteButton(ana).click()
+    await expect(ana.getByRole('menuitemradio', { name: 'All messages' })).toBeChecked()
+    await ana.getByRole('menuitemradio', { name: 'Only @mentions of me' }).click()
+
+    await muteButton(ana).click()
+    await expect(ana.getByRole('menuitemradio', { name: 'Only @mentions of me' })).toBeChecked()
+    await ana.keyboard.press('Escape')
+    await ana.reload()
+    await signedInAs(ana, name)
+    await chat(ana, group).click()
+    await muteButton(ana).click()
+    await expect(ana.getByRole('menuitemradio', { name: 'Only @mentions of me' })).toBeChecked()
+    await ana.keyboard.press('Escape')
+
+    // Between two people there is no such choice.
+    await chat(ana, friendName).click()
+    await muteButton(ana).click()
+    await expect(ana.getByRole('menuitem', { name: 'For 1 hour' })).toBeVisible()
+    await expect(ana.getByRole('menuitemradio')).toHaveCount(0)
     expect(ana.consoleErrors).toEqual([])
 })
 

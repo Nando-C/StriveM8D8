@@ -167,7 +167,7 @@ test('a call nobody answers is missed, and waits for them as something unread', 
     expect([...ana.page.consoleErrors, ...ben.page.consoleErrors]).toEqual([])
 })
 
-test('someone who is offline or not to be disturbed cannot be called, and the button says why', async ({ browser }) => {
+test('someone not to be disturbed cannot be called, and the button says why; someone offline can be tried, and the caller is told if nothing reaches them', async ({ browser }) => {
     const [ana, ben] = await guests(browser, 'ana', 'ben')
     await person(ana.page, ben.name).click()
     await expect(ana.page.getByRole('button', { name: 'Video call', exact: true })).toBeEnabled()
@@ -175,8 +175,11 @@ test('someone who is offline or not to be disturbed cannot be called, and the bu
     await chooseStatus(ben.page, ben.name, 'Do not disturb')
     await expect(ana.page.getByRole('button', { name: `Video call — ${ben.name} has asked not to be disturbed` })).toBeDisabled()
 
+    // (Where the server sends notifications, one may ring someone who is away. A guest has none.)
     await ben.page.close()
-    await expect(ana.page.getByRole('button', { name: `Voice call — ${ben.name} is offline` })).toBeDisabled()
+    await expect(ana.page.getByRole('button', { name: 'Voice call', exact: true })).toBeEnabled()
+    await ana.page.getByRole('button', { name: 'Voice call', exact: true }).click()
+    await expect(ana.page.getByRole('alert')).toContainText(`${ben.name} cannot be reached right now`)
     expect(ana.page.consoleErrors).toEqual([])
 })
 

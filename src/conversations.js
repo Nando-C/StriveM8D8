@@ -148,6 +148,8 @@ export const conversationView = (conversation, userId, unreadCount = 0) => {
             // own business: nobody is told this of anyone else.
             ...(member.userId === userId && isMuted(member)
                 ? { muted: { until: member.mutedUntil ? new Date(member.mutedUntil).getTime() : null } } : {}),
+            // And whether, in a group, they have asked to hear only of what names them.
+            ...(member.userId === userId && member.notify === 'mentions' ? { notify: 'mentions' } : {}),
             // The bot has no device and reads only what is addressed to it: a client leaves
             // it out when working out whether everyone in a group has seen something.
             ...(member.userId === BOT.id ? { bot: true } : {}),

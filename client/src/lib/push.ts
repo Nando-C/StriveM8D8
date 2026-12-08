@@ -197,6 +197,45 @@ export const clearNotifications = async (): Promise<void> => {
   }
 }
 
+/** What the service worker asks a page about a call whose notification is arriving. */
+export const CALL_OVER = 'call-over?'
+// The calls this page has seen dealt with (answered, declined, ended): the last few.
+const callsOver = new Set<string>()
+const CALLS_REMEMBERED = 20
+
+/**
+ * A call has been answered, declined or ended at this page: the notification that says
+ * it is ringing is taken down — that one only — and one that arrives late will not be shown.
+ */
+export const callDealtWith = async (callId: string): Promise<void> => {
+  callsOver.add(callId)
+  if (callsOver.size > CALLS_REMEMBERED) callsOver.delete(callsOver.values().next().value!)
+  if (pushSupport() !== 'supported') return
+  try {
+    const worker = await navigator.serviceWorker.getRegistration(WORKER_URL)
+    for (const notification of (await worker?.getNotifications()) ?? []) {
+      const data = notification.data as { callId?: unknown; ringing?: unknown } | null
+      if (data?.callId === callId && data.ringing === true) notification.close()
+    }
+  } catch {
+    // It stays until dismissed.
+  }
+}
+
+/** Answers the service worker's question — has this call been dealt with here? */
+export const answerWhetherCallIsOver = (): (() => void) => {
+  if (!('serviceWorker' in navigator)) return () => {}
+  const worker = navigator.serviceWorker
+  const onMessage = (event: MessageEvent) => {
+    const data: unknown = event.data
+    if (typeof data !== 'object' || data === null) return
+    const { type, callId } = data as Record<string, unknown>
+    if (type === CALL_OVER) event.ports[0]?.postMessage(typeof callId === 'string' && callsOver.has(callId))
+  }
+  worker.addEventListener('message', onMessage)
+  return () => worker.removeEventListener('message', onMessage)
+}
+
 /** The number on the app's icon, where the platform has one. */
 export const setAppBadge = (unread: number) => {
   const platform = navigator as Navigator & { setAppBadge?: (count: number) => Promise<void>; clearAppBadge?: () => Promise<void> }

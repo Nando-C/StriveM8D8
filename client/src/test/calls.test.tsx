@@ -3,12 +3,20 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OUTCOME_SHOWN_MS, REJOIN_AGAIN_MS, REJOIN_FOR_MS } from '@/hooks/useCall'
 import { callLength, describeCall } from '@/lib/callEvents'
+import { callDealtWith } from '@/lib/push'
 import { FakeMediaStream, FakePeerConnection, track } from '@/test/fakeWebRTC'
 import {
   chatButton, connectAs, conversation, disconnect, dm, fakeSocket, idOf, loggedInPayload, loginAs, message, messages, personButton,
   renderApp, serverSays, user,
 } from '@/test/harness'
+import { serverConfig } from '@/test/setup'
 import type { CallRecord, ConversationSummary, Message } from '@/types/protocol'
+
+// (What takes a call's notification down is watched: it must not be asked too soon.)
+vi.mock('@/lib/push', async original => {
+  const real = await original<typeof import('@/lib/push')>()
+  return { ...real, callDealtWith: vi.fn(real.callDealtWith) }
+})
 
 // Calls: the line one leaves in its conversation, and making, taking and ending one —
 // with the server played by the tests and the browser's own part (camera, microphone,
@@ -183,6 +191,19 @@ describe('calling', () => {
 
       disconnect()
       expect(button('Video call — You are not connected')).toBeDisabled()
+    })
+
+    it('let someone offline be tried where the server sends notifications: one may ring them', async () => {
+      serverConfig.current = { signup: 'open', guests: true, protocol: 2, push: true, vapidPublicKey: 'a-public-key' }
+      const events = await withBob()
+
+      serverSays('presence', { userId: BOB.userId, status: 'dnd', statusText: '' })
+      expect(button('Video call — bob has asked not to be disturbed')).toBeDisabled()
+      serverSays('userLeft', { userId: BOB.userId })
+      expect(button('Video call')).toBeEnabled()
+
+      await events.click(button('Voice call'))
+      await waitFor(() => expect(fakeSocket.sent('call:invite')).toEqual([{ to: BOB.userId, media: 'audio' }]))
     })
 
     it('say so in a browser that cannot make calls', async () => {
@@ -479,6 +500,27 @@ describe('calling', () => {
       disconnect()
 
       expect(ringing()).not.toBeInTheDocument()
+    })
+
+    it('takes its notification down only once it is really taken or over — not when the connection goes, nor on a failed accept', async () => {
+      const dealtWith = vi.mocked(callDealtWith)
+      dealtWith.mockClear()
+      const events = await withBob()
+      incoming('audio')
+
+      // The microphone cannot be opened: the call goes on ringing on the user's other devices.
+      getUserMedia.mockRejectedValue(denied('NotAllowedError'))
+      await events.click(button('Accept'))
+      await waitFor(() => expect(alertText()).toContain('not allowed to use the microphone or camera'))
+      // And one that rings here when the connection goes rings on, too.
+      serverSays('call:incoming', { callId: 'call-3', conversationId: dm('alice', 'bob'), media: 'audio', from: BOB })
+      disconnect()
+      expect(dealtWith).not.toHaveBeenCalled()
+
+      // The server says it rings no more.
+      connectAs('socket-3')
+      serverSays('call:ended', { callId: 'call-2', reason: 'missed' })
+      expect(dealtWith).toHaveBeenCalledWith('call-2')
     })
 
     it('does not interrupt a call that is under way', async () => {

@@ -2,7 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ATTENTION_RETRY_MS } from '@/lib/attention'
-import { CONVERSATION_PARAM, IN_USE, OPEN_CONVERSATION, forgetConversationFromAddress } from '@/lib/push'
+import { CONVERSATION_PARAM, CALL_OVER, IN_USE, OPEN_CONVERSATION, answerWhetherCallIsOver, callDealtWith, forgetConversationFromAddress } from '@/lib/push'
 import {
   chatButton, connectAs, conversation, disconnect, dm, fakeSocket, idOf, listedChats, loggedInPayload, loginAs, message,
   messageBox, messages, personButton, renderApp, sendButton, serverSays, user,
@@ -627,6 +627,28 @@ describe('saying whether the page is in front of someone', () => {
     }
   })
 
+  it('takes down the notification of a call dealt with here — that one only — and tells the worker so when asked', async () => {
+    const browser = browserWithPush({ permission: 'granted' })
+    const ringing = { close: vi.fn(), data: { conversationId: 'dm:a::b', callId: 'c1', ringing: true } }
+    const message = { close: vi.fn(), data: { conversationId: 'dm:a::c', messageId: 'm1' } }
+    const missed = { close: vi.fn(), data: { conversationId: 'dm:a::b', callId: 'c0', ringing: false } }
+    browser.shown.push(ringing, message, missed)
+    const stop = answerWhetherCallIsOver()
+    const answers: unknown[] = []
+    const port = { postMessage: (answer: unknown) => answers.push(answer) }
+
+    browser.workerSays({ type: CALL_OVER, callId: 'c1' }, [port])
+    await callDealtWith('c1')
+    browser.workerSays({ type: CALL_OVER, callId: 'c1' }, [port])
+    browser.workerSays({ type: CALL_OVER, callId: 'c2' }, [port])
+
+    expect(answers).toEqual([false, true, false])
+    expect(ringing.close).toHaveBeenCalledTimes(1)
+    expect(message.close).not.toHaveBeenCalled()
+    expect(missed.close).not.toHaveBeenCalled()
+    stop()
+  })
+
   it('tells the service worker, when asked, whether someone is at the page', async () => {
     const browser = browserWithPush({ permission: 'granted' })
     renderApp()
@@ -716,6 +738,71 @@ describe('muting a conversation', () => {
     await events.click(await screen.findByRole('menuitem', { name: label }))
 
     expect(fakeSocket.sent('muteConversation')).toEqual([{ conversationId: dm('alice', 'bob'), ...payload }])
+  })
+
+  describe('in a group', () => {
+    const rome = (notify?: 'mentions'): ConversationSummary => ({
+      ...withBob(),
+      id: 'group:rome',
+      kind: 'group',
+      name: 'Rome',
+      admin: idOf('bob'),
+      members: ['bob', 'alice'].map(name => ({
+        userId: idOf(name), username: name, deliveredUpTo: null, readUpTo: null,
+        ...(name === 'alice' && notify !== undefined ? { notify } : {}),
+      })),
+    })
+    const openRome = async (summary: ConversationSummary) => {
+      withPushOnServer()
+      browserWithPush()
+      const events = await signedIn([summary])
+      await events.click(chatButton('Rome'))
+      await waitFor(() => expect(muteButton()).toBeInTheDocument())
+      await events.click(muteButton()!)
+      return events
+    }
+    const choice = (name: string) => screen.findByRole('menuitemradio', { name })
+
+    it('offers to be told only of what names the user: asked of the server, shown once it says so', async () => {
+      const events = await openRome(rome())
+      expect(await choice('All messages')).toBeChecked()
+      expect(await choice('Only @mentions of me')).not.toBeChecked()
+
+      await events.click(await choice('Only @mentions of me'))
+      expect(fakeSocket.sent('notifyAbout')).toEqual([{ conversationId: 'group:rome', about: 'mentions' }])
+
+      await answer('notifyAbout', { ok: true })
+      serverSays('conversationUpdated', { conversation: rome('mentions') })
+      await events.click(muteButton()!)
+      expect(await choice('Only @mentions of me')).toBeChecked()
+    })
+
+    it('shows the choice made earlier, and can go back to everything', async () => {
+      const events = await openRome(rome('mentions'))
+      expect(await choice('Only @mentions of me')).toBeChecked()
+
+      await events.click(await choice('All messages'))
+
+      expect(fakeSocket.sent('notifyAbout')).toEqual([{ conversationId: 'group:rome', about: 'all' }])
+    })
+
+    it('says so when the server refuses', async () => {
+      const events = await openRome(rome())
+      await events.click(await choice('Only @mentions of me'))
+
+      await answer('notifyAbout', { ok: false, message: 'Unknown conversation' })
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Unknown conversation')
+    })
+  })
+
+  it('offers no such choice between two people', async () => {
+    const events = await openBob()
+
+    await events.click(muteButton()!)
+
+    await screen.findByRole('menuitem', { name: 'For 1 hour' })
+    expect(screen.queryByRole('menuitemradio')).not.toBeInTheDocument()
   })
 
   it('says until when, and can be undone', async () => {
@@ -913,11 +1000,12 @@ describe('the number on the app’s icon', () => {
 
 type Port = { postMessage: (answer: unknown) => void }
 /** A window of the app, as the worker sees it; `inUse` is what its page answers when asked (`undefined`: nothing). */
-const appWindow = (focused: boolean, visibilityState: string, inUse?: boolean) => ({
+const appWindow = (focused: boolean, visibilityState: string, inUse?: boolean, callsOver: string[] = []) => ({
   focused,
   visibilityState,
-  postMessage: vi.fn((data: { type?: string }, ports: Port[] = []) => {
+  postMessage: vi.fn((data: { type?: string; callId?: string }, ports: Port[] = []) => {
     if (data.type === IN_USE && inUse !== undefined) ports[0]?.postMessage(inUse)
+    if (data.type === CALL_OVER) ports[0]?.postMessage(callsOver.includes(data.callId ?? ''))
   }),
 })
 
@@ -1084,6 +1172,100 @@ describe('the service worker', () => {
 
     expect(self.registration.showNotification).toHaveBeenCalledTimes(1)
     expect(onScreen()).toEqual([])
+  })
+
+  describe('for a call', () => {
+    const CALL = { conversationId: 'dm:a::b', messageId: null, title: 'bob', tag: 'call:dm:a::b', callId: 'c1' }
+    const INCOMING = { ...CALL, body: 'Incoming call', call: 'incoming' }
+    const MISSED = { ...CALL, body: 'Missed call', call: 'missed' }
+    const OVER = { ...CALL, body: 'Call ended', call: 'over' }
+
+    it('shows one that is ringing until it is dealt with — even with the app in front, and beside a message’s', async () => {
+      const { self, push, onScreen } = worker([appWindow(true, 'visible', true)])
+      await push({ ...PUSH, test: true })
+
+      await push(INCOMING)
+
+      expect(onScreen()).toEqual(['bob: are you there?', 'bob: Incoming call'])
+      expect(self.registration.showNotification).toHaveBeenLastCalledWith('bob', {
+        body: 'Incoming call', tag: 'call:dm:a::b', renotify: true, requireInteraction: true, icon: '/icon-192.png',
+        data: { conversationId: 'dm:a::b', messageId: null, callId: 'c1', ringing: true },
+      })
+    })
+
+    it('does not show one that arrives after the call was dealt with at a page here', async () => {
+      const { self, push, onScreen } = worker([appWindow(true, 'visible', true, ['c1'])])
+
+      await push(INCOMING)
+
+      expect(onScreen()).toEqual([])
+      expect(self.registration.showNotification).toHaveBeenCalledTimes(1)
+      // (Another call is another matter.)
+      await push({ ...INCOMING, callId: 'c2' })
+      expect(onScreen()).toEqual(['bob: Incoming call'])
+    })
+
+    it('keeps “Missed call” when a later call rings and is answered on another device', async () => {
+      const { push, onScreen } = worker()
+      await push(INCOMING)
+      await push(MISSED)
+
+      await push({ ...INCOMING, callId: 'c2' })
+      expect(onScreen()).toEqual(['bob: Missed call', 'bob: Incoming call'])
+      await push({ ...OVER, callId: 'c2' })
+
+      expect(onScreen()).toEqual(['bob: Missed call'])
+    })
+
+    it.each([
+      ['missed', 'Missed call', ['bob: Incoming call', 'bob: Missed call']],
+      ['over', 'Call ended', ['bob: Incoming call']],
+    ])('leaves a later call ringing when an earlier one turns out %s', async (call, body, left) => {
+      const { push, onScreen } = worker()
+      await push({ ...INCOMING, callId: 'c2' })
+
+      await push({ ...CALL, body, call })
+
+      expect(onScreen()).toEqual(left)
+    })
+
+    it('says “Missed call” in its place, quietly', async () => {
+      const { self, push, onScreen } = worker()
+      await push(INCOMING)
+
+      await push(MISSED)
+
+      expect(onScreen()).toEqual(['bob: Missed call'])
+      expect(self.registration.showNotification).toHaveBeenLastCalledWith('bob', expect.objectContaining({ renotify: false, silent: true }))
+    })
+
+    it('says nothing of a missed call to someone who is at the app, where the conversation says it', async () => {
+      const { push, onScreen } = worker([appWindow(true, 'visible', true)])
+      await push(INCOMING)
+
+      await push(MISSED)
+
+      expect(onScreen()).toEqual([])
+    })
+
+    it('takes it away when the call was answered or declined on another device', async () => {
+      const { self, push, onScreen } = worker()
+      await push(INCOMING)
+
+      await push(OVER)
+
+      expect(onScreen()).toEqual([])
+      // (Something was shown all the same, as every push must.)
+      expect(self.registration.showNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it('opens the conversation of the call when tapped', async () => {
+      const { self, tap } = worker()
+
+      await tap({ conversationId: 'dm:a::b', messageId: null })
+
+      expect(self.clients.openWindow).toHaveBeenCalledWith('/?c=dm%3Aa%3A%3Ab')
+    })
   })
 
   it('on a tap brings the open app forward and tells it which conversation', async () => {

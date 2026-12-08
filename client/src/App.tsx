@@ -239,14 +239,14 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
                 <div className="ml-auto flex items-center gap-1">
                   {/* Muting is about notifications: offered to whoever can have them, for a conversation that exists. */}
                   {push.state !== 'unavailable' && open.stored && (
-                    <MuteMenu key={open.id} conversationId={open.id} muted={open.muted} online={online} />
+                    <MuteMenu key={open.id} conversationId={open.id} muted={open.muted} about={open.group === null ? null : open.mentionsOnly ? 'mentions' : 'all'} online={online} />
                   )}
                   {open.group !== null && (
                     <GroupDetailsButton conversationId={open.id} group={open.group} candidates={chat.candidates} online={online} />
                   )}
                   {open.counterpart !== null && chat.features.calls === true && (
                     <CallButtons
-                      unavailable={whyNotCall(open, { online, supported: call.supported, engaged: isEngaged(call.state) })}
+                      unavailable={whyNotCall(open, { online, supported: call.supported, engaged: isEngaged(call.state), notifies: config.push !== null })}
                       onCall={media => void call.start({ userId: open.counterpart!.userId, username: open.title }, media, open.id)}
                     />
                   )}
@@ -300,13 +300,15 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
 }
 
 // Why the person a conversation is with cannot be called right now, or null if they can.
-// (Someone invisible looks offline, here as everywhere.)
-const whyNotCall = (open: OpenConversation, own: { online: boolean; supported: boolean; engaged: boolean }): string | null =>
+// (Someone invisible looks offline, here as everywhere.) Where the server sends
+// notifications, someone who is offline can be tried all the same: a notification
+// rings them, if they have asked for those — the server says if not.
+const whyNotCall = (open: OpenConversation, own: { online: boolean; supported: boolean; engaged: boolean; notifies: boolean }): string | null =>
   !own.supported ? 'Calls are not supported in this browser'
     : !own.online ? 'You are not connected'
       : own.engaged ? 'You are already in a call'
         : open.counterpart?.gone ? `${open.title} is no longer here`
-          : open.presence === 'offline' ? `${open.title} is offline`
+          : open.presence === 'offline' && !own.notifies ? `${open.title} is offline`
             : open.presence === 'dnd' ? `${open.title} has asked not to be disturbed`
               : null
 
