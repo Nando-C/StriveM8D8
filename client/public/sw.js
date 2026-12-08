@@ -48,10 +48,15 @@ const onPush = async event => {
   const title = known ? data.title : APP_NAME
   const body = known && typeof data.body === 'string' ? data.body : 'Updated in the background'
 
-  const show = (under, how) =>
-    self.registration.showNotification(title, { body, tag: under, ...how, icon: '/icon-192.png', data: about })
   const takeAway = async under => {
     for (const notification of await self.registration.getNotifications({ tag: under })) notification.close()
+  }
+  // What is already showing under a tag is closed first: a notification is meant to take
+  // the place of the one with its tag, but an iPhone leaves the old one up beside the
+  // new — and afterwards no longer says it is there, so it cannot be closed later.
+  const show = async (under, how) => {
+    await takeAway(under)
+    await self.registration.showNotification(title, { body, tag: under, ...how, icon: '/icon-192.png', data: about })
   }
 
   // The message was deleted: its notification, if it is still the one showing, says so
