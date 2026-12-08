@@ -22,7 +22,7 @@ A real-time, one-to-one chat application: a Node.js + Socket.IO server with Mong
 - **File sharing.** Attach, drop or paste files into a message: they upload straight from the browser to private storage with a progress bar, and arrive as a picture grid, a video or audio player, or a download card. Pictures open full size with the arrow keys stepping through the conversation's media; a message, and its files, can be deleted by whoever sent it.
 - **Voice and video calls.** Call the person you are talking to from the conversation's header. The call goes straight from one browser to the other; it rings every device they have (and is heard ringing by the caller), can be answered with or without picture, shrinks to a corner so you can keep chatting, and survives a dropped connection or a change of network. In it you can share your screen, choose which microphone, camera and speaker to use (remembered for next time), switch between a phone's two cameras, and are told when the connection is poor. Whatever becomes of it — answered, declined, missed — is a line in the conversation, and a missed call waits as unread.
 - **Notifications, and an app on your phone.** Add it to a phone's Home Screen and it opens in a window of its own. An account can turn notifications on per device: a message that arrives while the app is not in front of you is pushed to it — encrypted for that browser, through the browser vendor's own push service, with no third-party account — and tapping it opens the conversation. Not while you are looking at the app on any device, not on do not disturb, and not from a conversation you have muted (for an hour, eight, or until you say). On an iPhone this needs the Home Screen step first, which the app explains.
-- **1,149 automated tests**, 43 of them driving real browsers against the built app, run on every push by GitHub Actions.
+- **1,151 automated tests**, 43 of them driving real browsers against the built app, run on every push by GitHub Actions.
 
 ## Tech stack
 
@@ -166,7 +166,7 @@ Three suites, each testing what the others cannot.
 
 | | Server | Client |
 |---|---|---|
-| Tests | 581, in 21 files | 525, in 17 files |
+| Tests | 581, in 21 files | 527, in 17 files |
 | Approach | Real Socket.IO clients against a fresh server per test, with an in-memory MongoDB | The real app rendered against a fake socket; each test plays the server |
 | Lint | oxlint | oxlint, including React hooks rules |
 | Types | — | TypeScript, checked on every build |

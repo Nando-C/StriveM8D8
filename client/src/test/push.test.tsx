@@ -921,13 +921,22 @@ const appWindow = (focused: boolean, visibilityState: string, inUse?: boolean) =
   }),
 })
 
-const worker = (windows: { focused: boolean; visibilityState: string; focus?: () => Promise<unknown>; postMessage?: (data: never, ports?: never) => void }[] = []) => {
+/**
+ * `replaces: false` is a browser that does not put a notification in the place of the one
+ * with its tag (an iPhone): the old one stays on screen, and is no longer listed.
+ */
+const worker = (
+  windows: { focused: boolean; visibilityState: string; focus?: () => Promise<unknown>; postMessage?: (data: never, ports?: never) => void }[] = [],
+  { replaces = true } = {},
+) => {
   const listeners = new Map<string, (event: never) => void>()
   type Shown = { title: string; options: { tag: string; body: string; data: unknown }; data: unknown; close: ReturnType<typeof vi.fn> }
   /** Everything ever shown, in order. */
   const showing: Shown[] = []
-  /** What is on screen now: one per tag, until closed. */
+  /** What the browser lists now: one per tag, until closed. */
   let live: Shown[] = []
+  /** What is on screen now. */
+  let visible: Shown[] = []
   const self = {
     addEventListener: (type: string, listener: (event: never) => void) => listeners.set(type, listener),
     skipWaiting: vi.fn(),
@@ -938,9 +947,13 @@ const worker = (windows: { focused: boolean; visibilityState: string; focus?: ()
     },
     registration: {
       showNotification: vi.fn(async (title: string, options: { tag: string; body: string; data: unknown }) => {
-        const shown: Shown = { title, options, data: options.data, close: vi.fn(() => { live = live.filter(each => each !== shown) }) }
+        const shown: Shown = { title, options, data: options.data, close: vi.fn(() => {
+          live = live.filter(each => each !== shown)
+          visible = visible.filter(each => each !== shown)
+        }) }
         showing.push(shown)
         live = [...live.filter(each => each.options.tag !== options.tag), shown]
+        visible = [...visible.filter(each => !replaces || each.options.tag !== options.tag), shown]
       }),
       getNotifications: vi.fn(async ({ tag }: { tag: string }) => live.filter(notification => notification.options.tag === tag)),
     },
@@ -960,7 +973,7 @@ const worker = (windows: { focused: boolean; visibilityState: string; focus?: ()
     const notification = { data, close: vi.fn() }
     return deliver('notificationclick', { notification }).then(() => notification)
   }
-  return { self, showing, push, tap, deliver, onScreen: () => live.map(shown => `${shown.title}: ${shown.options.body}`) }
+  return { self, showing, push, tap, deliver, onScreen: () => visible.map(shown => `${shown.title}: ${shown.options.body}`) }
 }
 
 describe('the service worker', () => {
@@ -1038,6 +1051,18 @@ describe('the service worker', () => {
       body: 'Message deleted', tag: 'dm:a::b', renotify: false, silent: true, icon: '/icon-192.png',
       data: { conversationId: 'dm:a::b', messageId: 'm1' },
     })
+  })
+
+  it.each([
+    ['a later message', { ...PUSH, messageId: 'm2', body: 'hello?' }, 'bob: hello?'],
+    ['“Message deleted”', WITHDRAWN, 'bob: Message deleted'],
+  ])('leaves one notification, of %s, in a browser that does not replace by tag', async (_what, next, left) => {
+    const { push, onScreen } = worker([], { replaces: false })
+    await push(PUSH)
+
+    await push(next)
+
+    expect(onScreen()).toEqual([left])
   })
 
   it('leaves a later message’s notification alone when an earlier message is deleted', async () => {
