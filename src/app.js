@@ -128,5 +128,5 @@ export const createApp = (options = {}) => {
         res.status(status).json({ message: err.message })
     })
 
-    return { app, server, io, runMaintenance, sweepPendingUploads, sweepExpiredFiles, sweepPushSubscriptions, hasherStats }
+    return { app, server, io, closeCalls, runMaintenance, sweepPendingUploads, sweepExpiredFiles, sweepPushSubscriptions, hasherStats }
 }

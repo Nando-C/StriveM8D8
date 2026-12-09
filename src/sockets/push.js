@@ -32,6 +32,8 @@ const PREVIEW_LENGTH = 120
 /** The longest a conversation can be muted for a while: a week. Longer is "until I say". */
 const MAX_MUTE_MINUTES = 7 * 24 * 60
 const HOUR = 60 * 60_000
+/** What a member of a group can ask to be told of. */
+const NOTIFY_ABOUT = ['all', 'mentions']
 /** How long a push service keeps a notification for a device it cannot reach. */
 const DEFAULT_TTL_SECONDS = 24 * 60 * 60
 
@@ -53,17 +55,25 @@ const subscriptionIn = payload => {
  *
  * Only for something that was said (not what happened to a group, not a call's line),
  * by someone else, after they joined; not while they ask not to be disturbed, have
- * muted the conversation, or are looking at the app anyway.
+ * muted the conversation, or are looking at the app anyway. In a group they have asked
+ * to hear of only when named, `mentioned` says whether the message names them.
+ *
+ * `kind: 'ringing'` asks the same of a call that is ringing them (`authorId`: who calls).
  */
-export const wantsPush = ({ member, authorId, kind, position, status = 'online', looking = false, subscriptions = 0, now = Date.now() }) =>
-    kind === 'text' &&
+export const wantsPush = ({ member, authorId, kind, position, status = 'online', looking = false, subscriptions = 0, mentioned = false, now = Date.now() }) =>
+    (kind === 'text' || kind === 'ringing') &&
     subscriptions > 0 &&
     member.userId !== authorId &&
     member.gone !== true &&
-    joinedBefore(member, position) &&
+    (kind === 'ringing' || joinedBefore(member, position)) &&
+    (kind === 'ringing' || member.notify !== 'mentions' || mentioned) &&
     status !== 'dnd' &&
     !isMuted(member, now) &&
     !looking
+
+/** Whether `text` names someone: "@name" as a word of its own, in any case. (A username has no character a pattern would read as anything else.) */
+export const mentions = (text, username) =>
+    new RegExp(`(^|[^A-Za-z0-9_@-])@${username}(?![A-Za-z0-9_-])`, 'i').test(String(text ?? ''))
 
 const clipped = text => {
     const symbols = [...text]
@@ -104,6 +114,26 @@ const topicOf = conversationId => createHash('sha256').update(conversationId).di
 /** What takes the place of the notification of a message that has been deleted (`message`: as it was). */
 const withdrawalOf = (conversation, message) =>
     ({ ...notificationOf(conversation, { ...message, text: 'Message deleted', attachments: [] }), withdrawn: true })
+
+/**
+ * What a push about a call carries. `call` says what the notification is: `incoming`
+ * (ringing — it stays until dealt with), `missed` (takes the ringing one's place), or
+ * `over` (answered or declined on another device: the ringing one is taken away).
+ * Under a tag of its own: a message does not take the place of a call that is ringing.
+ */
+export const callNotificationOf = ({ callId, conversationId, from, media }, call) => {
+    const what = media === 'video' ? 'video call' : 'call'
+    return {
+        conversationId,
+        messageId: null,
+        title: from.username,
+        body: call === 'incoming' ? `Incoming ${what}` : call === 'missed' ? `Missed ${what}` : 'Call ended',
+        tag: `call:${conversationId}`,
+        call,
+        // Which call: one that is over must not take the place of a later one that rings.
+        callId,
+    }
+}
 
 // "Send a test notification": `test` — it is shown whether or not the app is in front.
 const TEST_NOTIFICATION = { title: 'Strive Chat', body: 'Notifications are working on this device.', tag: 'test', test: true }
@@ -150,6 +180,7 @@ export const createPushHandlers = ({ presence, settings, rateLimiter }) => {
             const wants = (member, { status, subscriptions }) => wantsPush({
                 member, authorId: message.from, kind: message.kind, position, status, subscriptions,
                 looking: presence.isLooking(member.userId),
+                mentioned: member.notify === 'mentions' && mentions(message.text, member.username),
             })
             // First, what needs no database: between two people writing to each other
             // — most messages — the other is looking, and that is the end of it.
@@ -213,6 +244,100 @@ export const createPushHandlers = ({ presence, settings, rateLimiter }) => {
             await Promise.all(subscriptions.map(subscription => sendTo(subscription, payload, options)))
         } catch (error) {
             console.error("failed to withdraw push notifications:", error.name)
+        }
+    }
+
+    // Nobody a push could reach: what is known of someone where there are no notifications.
+    const OUT_OF_REACH = Object.freeze({ subscriptions: [], member: null, status: 'online' })
+
+    /**
+     * What is stored that decides whether a call can reach `userId` through a
+     * notification: their browsers, whether they have muted the caller, and what they
+     * last chose to show. Asked before a call is decided, of everyone called alike —
+     * connected or not — so that how long it takes says nothing about them. Never throws.
+     */
+    const reachOf = async (conversationId, userId) => {
+        if (!enabled || !isDatabaseReady()) return OUT_OF_REACH
+        try {
+            const [subscriptions, conversation, identity] = await Promise.all([
+                PushSubscription.find({ userId }).lean(),
+                Conversation.findOne({ _id: conversationId }, { members: 1 }).lean(),
+                Identity.findOne({ userId }, { status: 1 }).lean(),
+            ])
+            return {
+                subscriptions,
+                member: conversation?.members.find(member => member.userId === userId) ?? { userId },
+                status: identity?.status ?? 'online',
+            }
+        } catch (error) {
+            console.error("failed to look up who a call can reach:", error.name)
+            return OUT_OF_REACH
+        }
+    }
+
+    const wantsCall = (reach, { callerId, status, looking }) => reach.member !== null && wantsPush({
+        member: reach.member, authorId: callerId, kind: 'ringing', status: status ?? reach.status, subscriptions: reach.subscriptions.length, looking,
+    })
+
+    /**
+     * Whether a notification has anywhere to go: what makes someone who is not connected
+     * (or is not to be seen) someone who can be rung all the same. Not whether one will
+     * be sent — that they have muted the caller, or asked not to be disturbed, is not
+     * the caller's to find out: such a call rings, and `ring` sends them nothing.
+     */
+    const reaches = reach => reach.member !== null && reach.subscriptions.length > 0
+
+    /**
+     * A call is ringing someone (`call`: what `call:incoming` carries): their browsers
+     * are told, unless one of their devices is being looked at. Returns what `rang` needs
+     * to put those notifications right afterwards, or null if none was sent. `ringSeconds`:
+     * a notification that could only arrive after the call has stopped ringing is not kept.
+     */
+    const ring = (reach, call, { status, ringSeconds }) => {
+        if (reach.member === null || !wantsCall(reach, { callerId: call.from.userId, status, looking: presence.isLooking(reach.member.userId) })) return null
+        const options = { ttlSeconds: Math.max(1, Math.ceil(ringSeconds)), urgency: 'high', topic: topicOf(`call:${call.callId}`) }
+        const payload = callNotificationOf(call, 'incoming')
+        const sent = Promise.all(reach.subscriptions.map(subscription => sendTo(subscription, payload, options)))
+            .catch(error => console.error("failed to send call notifications:", error.name))
+        return { userId: reach.member.userId, subscriptions: reach.subscriptions, sent }
+    }
+
+    /**
+     * The call those notifications were for rings no more. Missed: they say so instead.
+     * Answered or declined on one of their devices: they are taken away on the others
+     * (`exceptSessionId`: the device that did it takes its own away, and is not shown
+     * another for it). A browser that has become someone else's while the call rang is
+     * not told; one that was only signed out meanwhile is — it is still showing that a
+     * call is ringing, and nothing else would take that down.
+     */
+    const rang = async (rung, call, how, { exceptSessionId = null } = {}) => {
+        try {
+            // (The later of two pushes is the one that stays: the first has to have gone.)
+            await rung.sent
+            const payload = callNotificationOf(call, how)
+            // (Kept as long as a message's: a device out of reach for a while must still be
+            // told, or it goes on saying that a call is ringing.)
+            // (Under the call's own topic: at the push service it takes the place of this
+            // call's ringing, if that is still waiting there — never of a later call's.)
+            // As pressing as the ringing was: a phone that is asleep is not to go on saying
+            // that a call is ringing until it next wakes.
+            const options = { ttlSeconds, urgency: 'high', topic: topicOf(`call:${call.callId}`) }
+            const now = new Map((await PushSubscription.find({ endpoint: { $in: rung.subscriptions.map(subscription => subscription.endpoint) } }).lean())
+                .map(subscription => [subscription.endpoint, subscription]))
+            const subscriptions = rung.subscriptions
+                .map(subscription => now.get(subscription.endpoint) ?? subscription)
+                .filter(subscription => subscription.userId === rung.userId)
+            // Nothing else ever takes a ringing notification down: a push service that
+            // did not take this (and has not said the browser is gone) is asked once more.
+            const tell = async subscription => {
+                const result = await sendTo(subscription, payload, options)
+                if (!result.ok && !result.gone) await sendTo(subscription, payload, options)
+            }
+            await Promise.all(subscriptions
+                .filter(subscription => how === 'missed' || subscription.sessionId !== exceptSessionId)
+                .map(tell))
+        } catch (error) {
+            console.error("failed to update call notifications:", error.name)
         }
     }
 
@@ -286,12 +411,29 @@ export const createPushHandlers = ({ presence, settings, rateLimiter }) => {
         return {}
     }
 
+    // In a group: to be told of everything said there, or only of what names them.
+    // (Nothing at all is muting it.)
+    const notifyAbout = async ({ user, payload }) => {
+        const { conversationId, about } = payload
+        if (!isNonEmptyString(conversationId, MAX_CONVERSATION_ID_LENGTH) || !NOTIFY_ABOUT.includes(about)) refuse(INVALID_REQUEST)
+        const updated = await Conversation.findOneAndUpdate(
+            { _id: conversationId, kind: 'group', 'members.userId': user.userId },
+            about === 'mentions' ? { $set: { 'members.$.notify': 'mentions' } } : { $unset: { 'members.$.notify': 1 } },
+            { returnDocument: 'after' },
+        ).lean()
+        if (!updated) refuse(UNKNOWN_CONVERSATION)
+        presence.tell([user.userId], 'conversationUpdated', { conversation: await conversationViewFor(updated, user.userId) })
+        return {}
+    }
+
     const registerOn = socket => {
         const forPush = answering({ presence, allowed, unavailable: () => (enabled ? null : PUSH_OFF) })(socket)
         forPush('push:subscribe', 'subscription', subscribe)
         forPush('push:unsubscribe', 'subscription', unsubscribe)
         forPush('push:test', 'test', test)
-        answering({ presence, allowed })(socket)('muteConversation', 'mute', mute)
+        const forAnyone = answering({ presence, allowed })(socket)
+        forAnyone('muteConversation', 'mute', mute)
+        forAnyone('notifyAbout', 'mute', notifyAbout)
     }
 
     /** Device sessions have ended (signed out, revoked, trimmed): their subscriptions go with them. */
@@ -313,5 +455,5 @@ export const createPushHandlers = ({ presence, settings, rateLimiter }) => {
         return (await PushSubscription.deleteMany({ sessionId: { $in: dead } })).deletedCount
     }
 
-    return { registerOn, notify, withdraw, sessionsEnded, identityRemoved, sweep }
+    return { registerOn, notify, withdraw, reachOf, reaches, ring, rang, sessionsEnded, identityRemoved, sweep }
 }

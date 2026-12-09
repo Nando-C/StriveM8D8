@@ -302,7 +302,8 @@ describe('a call that cannot begin', () => {
     })
 
     it('says the same of someone invisible as of someone who is not connected, and leaves each a missed call', async () => {
-        await start()
+        // (Each is tried more than once here: that there is a wait between is for another test.)
+        await start({ callRetryMs: 0 })
         const alice = await guest('alice')
         const bob = await account('bob')
         const carol = await account('carol')

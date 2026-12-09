@@ -6,7 +6,7 @@ import { PushSubscription } from '../src/models/pushSubscription.js'
 import { Session } from '../src/models/session.js'
 import { isPushEndpoint } from '../src/push.js'
 import { settingsFromEnv } from '../src/settings.js'
-import { notificationOf, wantsPush } from '../src/sockets/push.js'
+import { callNotificationOf, mentions, notificationOf, wantsPush } from '../src/sockets/push.js'
 import {
     PASSWORD, acknowledging, ask, connectTestDatabase, disconnectTestDatabase, dm, getJson, join, login, messageTo,
     nextEvent, onlineUsers, record, register, send, settle, startApp,
@@ -1028,5 +1028,478 @@ describe('the sender', () => {
 
         // (Keys no browser made: refused before anything is sent anywhere.)
         expect(await send(browser(1), { title: 'x' }, { ttlSeconds: 60 })).toEqual({ ok: false, status: null, gone: false })
+    })
+})
+
+describe('whether a call is announced by a push', () => {
+    const member = { userId: 'bob', username: 'bob' }
+    const base = { member, authorId: 'alice', kind: 'ringing', status: 'online', looking: false, subscriptions: 1, now: 1000 }
+
+    it('is yes for someone who has asked for notifications and is not looking', () => {
+        expect(wantsPush(base)).toBe(true)
+        expect(wantsPush({ ...base, status: 'invisible' })).toBe(true)
+        // (What they asked to hear of in a group has nothing to do with a call.)
+        expect(wantsPush({ ...base, member: { ...member, notify: 'mentions' } })).toBe(true)
+    })
+
+    it.each([
+        ['someone with no browser subscribed', { subscriptions: 0 }],
+        ['someone looking at the app', { looking: true }],
+        ['someone who asked not to be disturbed', { status: 'dnd' }],
+        ['someone who has muted the caller', { member: { ...member, muted: true } }],
+        ['someone whose identity is gone', { member: { ...member, gone: true } }],
+    ])('is no for %s', (_what, change) => {
+        expect(wantsPush({ ...base, ...change })).toBe(false)
+    })
+
+    it('says who is calling, with what, and what became of it — under a tag of its own', () => {
+        const call = { callId: 'c1', conversationId: 'dm:a::b', from: { userId: 'a', username: 'alice' }, media: 'video' }
+        expect(callNotificationOf(call, 'incoming')).toEqual({
+            conversationId: 'dm:a::b', messageId: null, title: 'alice', body: 'Incoming video call', tag: 'call:dm:a::b', call: 'incoming', callId: 'c1',
+        })
+        expect(callNotificationOf({ ...call, media: 'audio' }, 'incoming').body).toBe('Incoming call')
+        expect(callNotificationOf(call, 'missed')).toMatchObject({ body: 'Missed video call', tag: 'call:dm:a::b', call: 'missed' })
+        expect(callNotificationOf({ ...call, media: 'audio' }, 'missed').body).toBe('Missed call')
+        expect(callNotificationOf(call, 'over')).toMatchObject({ tag: 'call:dm:a::b', call: 'over' })
+    })
+})
+
+describe('a call to someone whose app is not in front of them', () => {
+    const invite = (socket, to, media = 'audio') => ask(socket, 'call:invite', { to: to.userId, media })
+    const callLines = async count => {
+        await vi.waitFor(async () => expect(await Message.countDocuments({ kind: 'call' })).toBe(count))
+        return Message.find({ kind: 'call' }).sort({ timestamp: 1 }).lean()
+    }
+    const RINGS_BRIEFLY = { callRingTimeoutMs: 100, callPushRingTimeoutMs: 300 }
+    const UNAVAILABLE = { ok: false, message: 'They cannot be reached right now', reason: 'unavailable' }
+
+    it('rings them through a notification when they are not connected, and they find it ringing when they open the app', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await vi.waitFor(async () => expect((await onlineUsers(app)).map(user => user.username)).toEqual(['alice']))
+
+        const invited = await invite(alice.socket, bob, 'video')
+
+        expect(invited).toMatchObject({ ok: true, callId: expect.any(String), secret: expect.any(String) })
+        const [push] = await pushes(1)
+        expect(push.endpoint).toBe(browser(1).endpoint)
+        expect(push.payload).toEqual({
+            conversationId: dm(alice, bob), messageId: null, title: 'alice', body: 'Incoming video call', tag: `call:${dm(alice, bob)}`, call: 'incoming', callId: invited.callId,
+        })
+        // Wanted now or not at all: it is not kept for longer than the call rings.
+        expect(push.options).toMatchObject({ urgency: 'high', ttlSeconds: 45 })
+        expect(JSON.stringify(push)).not.toContain(invited.secret)
+
+        // They tap it: the app opens, signs in, and is ringing.
+        const phone = acknowledging(await app.client())
+        const ringing = nextEvent(phone, 'call:incoming')
+        await login(phone, { session: bob.session })
+        expect(await ringing).toMatchObject({ callId: invited.callId, from: { username: 'alice' }, media: 'video' })
+        const accepted = nextEvent(alice.socket, 'call:accepted')
+        expect(await ask(phone, 'call:accept', { callId: invited.callId })).toMatchObject({ ok: true })
+        await accepted
+
+        await ask(alice.socket, 'call:end', { callId: invited.callId })
+        await callLines(1)
+    })
+
+    it('says “Missed call” in the notification’s place when nobody comes, and in the conversation', async () => {
+        await start(RINGS_BRIEFLY)
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        const ended = nextEvent(alice.socket, 'call:ended')
+
+        await invite(alice.socket, bob)
+
+        expect((await ended).reason).toBe('missed')
+        const [incoming, missed] = await pushes(2)
+        expect(missed.payload).toMatchObject({ title: 'alice', body: 'Missed call', call: 'missed', tag: incoming.payload.tag })
+        expect(missed.options.topic).toBe(incoming.options.topic)
+        // (As pressing as the ringing: a sleeping phone is not left saying a call rings.)
+        expect(missed.options.urgency).toBe('high')
+        // (It is still worth knowing tomorrow.)
+        expect(missed.options.ttlSeconds).toBeGreaterThan(incoming.options.ttlSeconds)
+        expect((await callLines(1))[0].data.outcome).toBe('missed')
+    })
+
+    it('says the same when the caller gives up', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        const invited = await invite(alice.socket, bob)
+        await pushes(1)
+
+        await ask(alice.socket, 'call:cancel', { callId: invited.callId })
+
+        expect((await pushes(2))[1].payload).toMatchObject({ body: 'Missed call', call: 'missed' })
+        await callLines(1)
+    })
+
+    it.each([
+        ['who has asked for notifications', true],
+        ['who has not', false],
+    ])('gives a caller the same of someone invisible as of someone not connected (%s)', async (_what, subscribed) => {
+        await start(RINGS_BRIEFLY)
+        const alice = await account('alice')
+        const heard = ['call:ended', 'call:accepted', 'call:peer'].map(event => record(alice.socket, event))
+        // What alice is given of a call to each: the answer, and everything after it.
+        const whatACallerSees = async person => {
+            for (const events of heard) events.length = 0
+            const answer = await invite(alice.socket, person)
+            await settle(500)
+            const told = heard.flat().map(event => ({ ...event, callId: 'a call' }))
+            return JSON.stringify({ answer: { ...answer, callId: answer.callId && 'a call', secret: answer.secret && 'a secret' }, told })
+        }
+        const person = async name => {
+            const someone = await account(name)
+            if (subscribed) await subscribe(someone.socket, browser(name.length))
+            await lookAway(someone.socket)
+            return someone
+        }
+        const away = await person('bob')
+        away.socket.close()
+        const invisible = await person('carol')
+        await ask(invisible.socket, 'setStatus', { status: 'invisible' })
+        const ringing = record(invisible.socket, 'call:incoming')
+        await settle()
+
+        const ofSomeoneAway = await whatACallerSees(away)
+        const ofSomeoneInvisible = await whatACallerSees(invisible)
+
+        expect(ofSomeoneInvisible).toBe(ofSomeoneAway)
+        expect(ofSomeoneAway).toContain(subscribed ? '"reason":"missed"' : '"reason":"unavailable"')
+        // Someone invisible who can be rung is rung on the devices they have open, too.
+        expect(ringing).toHaveLength(subscribed ? 1 : 0)
+        expect(pushed.filter(push => push.payload.call === 'incoming')).toHaveLength(subscribed ? 2 : 0)
+        await callLines(2)
+    })
+
+    it('finds someone invisible who is in a call as unreachable as ever', async () => {
+        await start()
+        const alice = await account('alice')
+        const carol = await account('carol')
+        const bob = await subscriber('bob')
+        await ask(bob.socket, 'setStatus', { status: 'invisible' })
+        const first = await invite(alice.socket, bob)
+
+        expect(await invite(carol.socket, bob)).toEqual(UNAVAILABLE)
+
+        await ask(alice.socket, 'call:cancel', { callId: first.callId })
+        await callLines(2)
+    })
+
+    it('notifies someone whose app is open but behind something, as well as ringing there — and only rings where it is in front', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        const ringing = record(bob.socket, 'call:incoming')
+
+        const hidden = await invite(alice.socket, bob)
+        expect((await pushes(1))[0].payload.call).toBe('incoming')
+        expect(ringing).toHaveLength(1)
+        await ask(bob.socket, 'call:decline', { callId: hidden.callId })
+        await callLines(1)
+
+        await ask(bob.socket, 'setAttention', { visible: true })
+        const inFront = await invite(alice.socket, bob)
+        await settle()
+        expect(ringing).toHaveLength(2)
+        expect(pushed.filter(push => push.payload.call === 'incoming')).toHaveLength(1)
+        await ask(bob.socket, 'call:decline', { callId: inFront.callId })
+        await callLines(2)
+    })
+
+    it('sends no notification to someone who asked not to be disturbed: the caller is told so, or — of someone not connected — only that nobody came', async () => {
+        await start(RINGS_BRIEFLY)
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        await ask(bob.socket, 'setStatus', { status: 'dnd' })
+
+        expect(await invite(alice.socket, bob)).toMatchObject({ ok: false, reason: 'dnd' })
+        bob.socket.close()
+        await settle()
+        // (What they chose before they left is not shown to anyone, and is not told so either.)
+        const ended = nextEvent(alice.socket, 'call:ended')
+        expect(await invite(alice.socket, bob)).toMatchObject({ ok: true })
+        // And if they come back while it "rings", it does not ring them: they asked.
+        const phone = acknowledging(await app.client())
+        const rung = record(phone, 'call:incoming')
+        await login(phone, { session: bob.session })
+        expect((await ended).reason).toBe('missed')
+        expect(rung).toEqual([])
+
+        await settle()
+        expect(pushed).toHaveLength(0)
+        await callLines(2)
+    })
+
+    it('does not tell a caller that someone who is not there has muted them: it rings, and they are sent nothing', async () => {
+        await start(RINGS_BRIEFLY)
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        await send(alice.socket, messageTo(dm(alice, bob), 'hello'))
+        await pushes(1)
+        await ask(bob.socket, 'muteConversation', { conversationId: dm(alice, bob), mute: true })
+        bob.socket.close()
+        await settle()
+        const ended = nextEvent(alice.socket, 'call:ended')
+
+        expect(await invite(alice.socket, bob)).toMatchObject({ ok: true })
+
+        expect((await ended).reason).toBe('missed')
+        await settle()
+        expect(pushed).toHaveLength(1)
+        await callLines(1)
+    })
+
+    it('asks a push service that did not take “Missed call” once more: nothing else takes the ringing one down', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        const invited = await invite(alice.socket, bob)
+        await pushes(1)
+        answers = [{ ok: false, status: 503 }]
+
+        await ask(alice.socket, 'call:cancel', { callId: invited.callId })
+
+        const [, first, second] = await pushes(3)
+        expect(first.payload).toMatchObject({ call: 'missed', callId: invited.callId })
+        expect(second.payload).toEqual(first.payload)
+        await callLines(1)
+    })
+
+    it('still says “Missed call” on a browser that was signed out while the call rang', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        const invited = await invite(alice.socket, bob)
+        await pushes(1)
+        await PushSubscription.deleteMany({ userId: bob.userId })
+
+        await ask(alice.socket, 'call:cancel', { callId: invited.callId })
+
+        const [, missed] = await pushes(2)
+        expect(missed.endpoint).toBe(browser(1).endpoint)
+        expect(missed.payload).toMatchObject({ call: 'missed', callId: invited.callId })
+        await callLines(1)
+    })
+
+    it('does not let one caller ring someone who is not there over and over, nor leave them a line each time', async () => {
+        await start({ callRetryMs: 400 })
+        const alice = await account('alice')
+        const carol = await account('carol')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        // Given up and made again (with picture, say): that much, at once.
+        for (const media of ['audio', 'video']) {
+            const made = await invite(alice.socket, bob, media)
+            expect(made).toMatchObject({ ok: true })
+            await ask(alice.socket, 'call:cancel', { callId: made.callId })
+        }
+        await pushes(4)
+
+        // A third time: not yet — and they are free for someone else to call.
+        expect(await invite(alice.socket, bob)).toEqual(UNAVAILABLE)
+        expect(await invite(alice.socket, bob)).toEqual(UNAVAILABLE)
+        const fromCarol = await invite(carol.socket, bob)
+        expect(fromCarol).toMatchObject({ ok: true })
+        await ask(carol.socket, 'call:cancel', { callId: fromCarol.callId })
+        await pushes(6)
+        await callLines(3)
+
+        // After a while, they can be tried again.
+        await settle(450)
+        const later = await invite(alice.socket, bob)
+        expect(later).toMatchObject({ ok: true })
+        await ask(alice.socket, 'call:cancel', { callId: later.callId })
+        await callLines(4)
+        await pushes(8)
+    })
+
+    it('leaves someone who cannot be reached two lines at most for a caller who keeps trying', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await guest('bob')
+        bob.socket.close()
+        await settle()
+
+        for (let press = 0; press < 4; press++) expect(await invite(alice.socket, bob)).toEqual(UNAVAILABLE)
+
+        await settle()
+        expect(await callLines(2)).toHaveLength(2)
+    })
+
+    it('says nothing afterwards to a browser that has become someone else’s while the call rang', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        const carol = await account('carol')
+        bob.socket.close()
+        await settle()
+        const invited = await invite(alice.socket, bob)
+        await pushes(1)
+        await subscribe(carol.socket, browser(1))
+
+        await ask(alice.socket, 'call:cancel', { callId: invited.callId })
+
+        await callLines(1)
+        await settle()
+        expect(pushed).toHaveLength(1)
+    })
+
+    it.each([
+        ['answered', 'call:accept'],
+        ['declined', 'call:decline'],
+    ])('takes the notification away on their other devices once it is %s on one', async (_what, event) => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob', 1)
+        const phone = await device(bob)
+        await subscribe(phone, browser(2))
+        await lookAway(phone)
+        const invited = await invite(alice.socket, bob)
+        await pushes(2)
+
+        expect(await ask(phone, event, { callId: invited.callId })).toMatchObject({ ok: true })
+
+        const [incoming, , over] = await pushes(3)
+        // (Not on the device that did it: its page takes its own away.)
+        expect(over.endpoint).toBe(browser(1).endpoint)
+        expect(over.payload).toMatchObject({ call: 'over', body: 'Call ended', tag: `call:${dm(alice, bob)}` })
+        // (And it waits for a device that is out of reach for longer than the ringing did.)
+        expect(over.options.ttlSeconds).toBeGreaterThan(incoming.options.ttlSeconds)
+        if (event === 'call:accept') await ask(alice.socket, 'call:end', { callId: invited.callId })
+        await callLines(1)
+        await settle()
+        expect(pushed).toHaveLength(3)
+    })
+
+    it('rings someone who is shown as here no longer for having notifications on: that would tell a caller of a mute', async () => {
+        await start({ callRingTimeoutMs: 100, callPushRingTimeoutMs: 60_000 })
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        await lookAway(bob.socket)
+        const ended = nextEvent(alice.socket, 'call:ended')
+
+        await invite(alice.socket, bob)
+
+        // (Notified as well as rung, and still missed after the ordinary time.)
+        expect((await ended).reason).toBe('missed')
+        expect((await pushes(2)).map(push => push.payload.call)).toEqual(['incoming', 'missed'])
+        await callLines(1)
+    })
+
+    it('does not leave a notification ringing when the server stops', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await subscriber('bob')
+        bob.socket.close()
+        await settle()
+        await invite(alice.socket, bob)
+        await pushes(1)
+        const sent = pushed
+
+        // (Only the server: what `stop` clears away afterwards is still needed for this.)
+        await new Promise(resolve => app.io.close(resolve))
+
+        await vi.waitFor(() => expect(sent).toHaveLength(2))
+        expect(sent[1].payload).toMatchObject({ body: 'Missed call', call: 'missed' })
+    })
+
+    it('leaves a guest, who has no notifications, as unreachable as before', async () => {
+        await start()
+        const alice = await account('alice')
+        const bob = await guest('bob')
+        bob.socket.close()
+        await settle()
+
+        expect(await invite(alice.socket, bob)).toEqual(UNAVAILABLE)
+        await callLines(1)
+    })
+})
+
+describe('what names someone', () => {
+    it.each([
+        ['@bob are you there?'], ['are you there @bob'], ['(@BOB)'], ['hey @bob, look'], ['@alice @bob'], ['line\n@bob'],
+    ])('does: %s', text => {
+        expect(mentions(text, 'bob')).toBe(true)
+    })
+
+    it.each([
+        ['bob are you there?'], ['@bobby'], ['@bob-2'], ['mail@bob'], ['@@bob'], ['@ bob'], [''], [undefined],
+    ])('does not: %s', text => {
+        expect(mentions(text, 'bob')).toBe(false)
+    })
+})
+
+describe('being told only of what names you, in a group', () => {
+    const about = (socket, conversationId, what) => ask(socket, 'notifyAbout', { conversationId, about: what })
+    const ownEntry = (conversation, person) => conversation.members.find(member => member.userId === person.userId)
+
+    const group = async () => {
+        const alice = await account('alice')
+        const bob = await subscriber('bob', 1)
+        const carol = await subscriber('carol', 2)
+        const { conversationId } = await ask(alice.socket, 'createGroup', { name: 'Rome', userIds: [bob.userId, carol.userId] })
+        return { alice, bob, carol, conversationId }
+    }
+
+    it('pushes them only the messages that name them, and everyone else everything', async () => {
+        await start()
+        const { alice, bob, carol, conversationId } = await group()
+        const told = nextEvent(bob.socket, 'conversationUpdated')
+        const toldToCarol = record(carol.socket, 'conversationUpdated')
+
+        expect(await about(bob.socket, conversationId, 'mentions')).toEqual({ ok: true })
+
+        const { conversation } = await told
+        expect(ownEntry(conversation, bob).notify).toBe('mentions')
+        await send(alice.socket, messageTo(conversationId, 'anyone for lunch?'))
+        expect((await pushes(1)).map(push => push.endpoint)).toEqual([browser(2).endpoint])
+        await send(alice.socket, messageTo(conversationId, 'and you, @Bob?'))
+        expect((await pushes(3)).slice(1).map(push => push.endpoint).sort()).toEqual([browser(1).endpoint, browser(2).endpoint])
+        // Their own business: nobody else is told.
+        expect(JSON.stringify(toldToCarol)).not.toContain('notify')
+        const tablet = acknowledging(await app.client())
+        const again = await login(tablet, { username: 'carol', password: PASSWORD })
+        await lookAway(tablet)
+        expect(JSON.stringify(again.conversations)).not.toContain('notify')
+
+        expect(await about(bob.socket, conversationId, 'all')).toEqual({ ok: true })
+        expect((await Conversation.findById(conversationId).lean()).members.find(member => member.userId === bob.userId)).not.toHaveProperty('notify')
+        await send(alice.socket, messageTo(conversationId, 'pizza then'))
+        await pushes(5)
+    })
+
+    it.each([
+        ['a conversation between two people', async ({ alice, bob }) => {
+            await send(alice.socket, messageTo(dm(alice, bob), 'hello'))
+            return { conversationId: dm(alice, bob), about: 'mentions' }
+        }],
+        ['a group they are not in', async ({ alice, carol }) => {
+            const { conversationId } = await ask(alice.socket, 'createGroup', { name: 'Two', userIds: [carol.userId] })
+            return { conversationId, about: 'mentions' }
+        }],
+        ['something else to be told of', async ({ conversationId }) => ({ conversationId, about: 'nothing' })],
+        ['no conversation', async () => ({ about: 'mentions' })],
+    ])('is refused for %s', async (_what, payloadOf) => {
+        await start()
+        const people = await group()
+
+        const answer = await ask(people.bob.socket, 'notifyAbout', await payloadOf(people))
+
+        expect(answer.ok).toBe(false)
+        expect(JSON.stringify(await Conversation.find({}).lean())).not.toContain('"notify"')
     })
 })

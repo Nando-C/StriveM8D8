@@ -13,7 +13,8 @@ const inFront = client => client.focused === true && client.visibilityState === 
 // the server sends a notification in the first place). A page that does not answer
 // promptly is not taken to be in use: the notification stays.
 const IN_USE_WAIT_MS = 500
-const inUse = client => new Promise(resolve => {
+// A question put to a page, answered yes or no; no answer in time is no.
+const asked = (client, question) => new Promise(resolve => {
   const { port1, port2 } = new MessageChannel()
   const answered = yes => {
     clearTimeout(timer)
@@ -22,9 +23,14 @@ const inUse = client => new Promise(resolve => {
   }
   const timer = setTimeout(() => answered(false), IN_USE_WAIT_MS)
   port1.onmessage = event => answered(event.data === true)
-  client.postMessage({ type: 'in-use?' }, [port2])
+  client.postMessage(question, [port2])
 })
-const someoneIsThere = async () => (await Promise.all((await windows()).filter(inFront).map(inUse))).some(Boolean)
+const someoneIsThere = async () =>
+  (await Promise.all((await windows()).filter(inFront).map(client => asked(client, { type: 'in-use?' })))).some(Boolean)
+// Whether a call has already been answered, declined or ended at a page of this browser:
+// its notification may arrive after that, and nothing would come to take it down.
+const callIsOver = async callId =>
+  (await Promise.all((await windows()).map(client => asked(client, { type: 'call-over?', callId })))).some(Boolean)
 
 // A new version takes over at once: there is no cache for an old one to be serving.
 self.addEventListener('install', () => self.skipWaiting())
@@ -44,6 +50,8 @@ const onPush = async event => {
   const about = {
     conversationId: typeof data.conversationId === 'string' ? data.conversationId : null,
     messageId: typeof data.messageId === 'string' ? data.messageId : null,
+    // A call's: which call, and whether this says it is ringing.
+    ...(typeof data.callId === 'string' ? { callId: data.callId, ringing: data.call === 'incoming' } : {}),
   }
   const title = known ? data.title : APP_NAME
   const body = known && typeof data.body === 'string' ? data.body : 'Updated in the background'
@@ -68,6 +76,42 @@ const onPush = async event => {
     const under = showing ? tag : `${tag}#withdrawn`
     await show(under, { renotify: false, silent: true })
     if (!showing) await takeAway(under)
+    return
+  }
+
+  // (A push must show something: what there is no reason to show is shown quietly,
+  // apart from the others, and taken away at once.)
+  const showAndTakeAway = async under => {
+    await show(under, { renotify: false, silent: true })
+    await takeAway(under)
+  }
+  // Another call than this push's is ringing under the tag: a later one, whose
+  // notification what became of an earlier call must not take down or replace.
+  const anotherRings = async () =>
+    (await self.registration.getNotifications({ tag })).some(shown => shown.data?.ringing === true && shown.data.callId !== about.callId)
+
+  // A call. Ringing: the notification stays up until it is dealt with, whether or not
+  // the app is in front (it rings there too; this is what brings someone to it) —
+  // unless it has been dealt with at a page here already, and this arrives late.
+  if (data.call === 'incoming') {
+    if (about.callId !== undefined && await callIsOver(about.callId)) await showAndTakeAway(`${tag}#over`)
+    else await show(tag, { renotify: true, requireInteraction: true })
+    return
+  }
+  // Answered or declined on another device: there is nothing left to say here, and the
+  // ringing one is taken away.
+  if (data.call === 'over') {
+    await showAndTakeAway(await anotherRings() ? `${tag}#over` : tag)
+    return
+  }
+  // Nobody answered: the ringing one is taken away and that is said, quietly — and not
+  // at all to someone who is at the app, where the conversation says it. Under a tag of
+  // its own: a later call, ringing and then answered elsewhere, does not take it with it.
+  if (data.call === 'missed') {
+    if (!(await anotherRings())) await takeAway(tag)
+    const under = `${tag}#missed`
+    await show(under, { renotify: false, silent: true })
+    if (await someoneIsThere()) await takeAway(under)
     return
   }
 

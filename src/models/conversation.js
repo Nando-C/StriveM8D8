@@ -38,6 +38,8 @@ const conversationSchema = new mongoose.Schema({
         // one, until they say otherwise. Told to nobody else.
         muted: Boolean,
         mutedUntil: Date,
+        /** Groups: 'mentions' — notifications only for messages that name this member. Absent: for all. */
+        notify: { type: String, enum: ['mentions'] },
     }],
     lastMessage: new mongoose.Schema({
         id: String,

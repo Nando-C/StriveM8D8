@@ -235,6 +235,8 @@ export interface OpenConversation {
   /** Whether the server holds it yet: one in which nothing has been said exists only here. */
   stored: boolean
   muted: Muted | null
+  /** In a group: the user is notified only of messages that name them. */
+  mentionsOnly: boolean
 }
 
 const openGroup = (state: OpenState, thread: Thread): OpenGroup | null => {
@@ -275,5 +277,6 @@ export const openConversation = (state: OpenState): OpenConversation | null => {
     group: openGroup(state, thread),
     stored: thread.summary !== null,
     muted: ownMember(thread.summary, state.userId)?.muted ?? null,
+    mentionsOnly: ownMember(thread.summary, state.userId)?.notify === 'mentions',
   }
 }

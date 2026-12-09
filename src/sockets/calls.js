@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { newSecret, sameString } from '../auth/secrets.js'
 import { BOT, BOT_REPLY_DELAY_MS } from '../bot.js'
-import { directConversationId, isUserId } from '../conversations.js'
+import { MISSED_CALL_OUTCOMES, directConversationId, isUserId } from '../conversations.js'
 import { isDatabaseReady } from '../db.js'
 import { hasRelay } from '../turn.js'
 import { COULD_NOT_BE_SAVED, answering, isNonEmptyString, isObject, refuse } from './validation.js'
@@ -82,9 +82,10 @@ const candidateIn = value => {
 /**
  * The socket events of calls, and the calls themselves. `messages` writes the line a
  * call leaves in its conversation; `iceServers()` resolves to the servers the two
- * browsers are to use.
+ * browsers are to use. `push` tells the browsers of someone whose app is not in front of
+ * them (see push.js): it is what lets someone who is not connected be rung at all.
  */
-export const createCallHandlers = ({ presence, settings, rateLimiter, messages, iceServers }) => {
+export const createCallHandlers = ({ presence, settings, rateLimiter, messages, iceServers, push }) => {
     const allowed = rateLimiter.perSocket(RATE_LIMITS)
     /** callId → call */
     const calls = new Map()
@@ -104,6 +105,36 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
         call.caller.userId === userId ? call.caller : call.callee.userId === userId ? call.callee : null
     const otherSide = (call, own) => (own === call.caller ? call.callee : call.caller)
     const later = (ms, action) => setTimeout(action, ms).unref()
+    // The device a socket is: what a notification subscription belongs to.
+    const deviceOn = (user, socket) => user.sockets.get(socket.id)?.deviceSessionId ?? null
+    // The notifications that announced a call are put right once it rings no more:
+    // "Missed call" in their place, or — answered or declined on a device — taken away.
+    // (The device that dealt with the call takes its own away: see `useCall` in the client.)
+    const stopNotifying = (call, how, more) => {
+        if (call.notified === null) return undefined
+        const told = push.rang(call.notified, incomingOf(call), how, more)
+        call.notified = null
+        return told
+    }
+
+    // Who has lately tried whom that was not there: `caller:callee` → when, the last
+    // times. The same person is not rung through their notifications — nor left a line
+    // saying they were not reached — over and over by one caller: twice within
+    // `callRetryMs` (a call given up and made again, with picture this time), no more.
+    const TRIES = 2
+    const TRIED_KEPT = 1000
+    const tried = new Map()
+    const pair = (callerId, to) => `${callerId}:${to}`
+    const triesOf = key => (tried.get(key) ?? []).filter(at => Date.now() - at < settings.callRetryMs)
+    const triedLately = (callerId, to) => triesOf(pair(callerId, to)).length >= TRIES
+    const noteTried = (callerId, to) => {
+        const key = pair(callerId, to)
+        const times = [...triesOf(key), Date.now()].slice(-TRIES)
+        // (Kept in the order they were last noted: when there are too many, the oldest goes.)
+        tried.delete(key)
+        tried.set(key, times)
+        if (tried.size > TRIED_KEPT) tried.delete(tried.keys().next().value)
+    }
 
     // What a call leaves behind: a line in the conversation, written as the caller's.
     // The client words `outcome` for whoever reads it.
@@ -122,6 +153,7 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
         for (const timer of Object.values(call.timers)) clearTimeout(timer)
         // (Whoever is still being rung stops ringing, too.)
         presence.tellSockets([call.caller.socketId, call.callee.socketId, ...call.ringing], 'call:ended', { callId: call.callId, reason })
+        stopNotifying(call, MISSED_CALL_OUTCOMES.includes(reason) ? 'missed' : 'over', { exceptSessionId: call.dealtWithOn })
         record(call, reason, call.startedAt === null ? 0 : Date.now() - call.startedAt)
     }
 
@@ -143,6 +175,10 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
             timers: {},
             /** The servers its two devices are to use, once one of them has asked: a promise. */
             servers: null,
+            /** The notifications that announced it, while it rings (see `push.ring`). */
+            notified: null,
+            /** The device session it was declined on, if it was. */
+            dealtWithOn: null,
         }
         calls.set(call.callId, call)
         byUser.set(caller.userId, call)
@@ -159,32 +195,57 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
         const conversationId = directConversationId(user.userId, to)
         const refusal = await messages.refusalToWrite(conversationId, user)
         if (refusal) refuse(refusal)
-        // (Nothing is awaited from here on: two invitations cannot both find the line free.)
-        if (byUser.has(user.userId)) refuse('You are already in a call', { reason: 'in-call' })
-
         // The bot has nothing to answer with: it rings for a moment, and declines.
         const toBot = to === BOT.id
+        // What a notification could do — looked up for everyone called alike, whether
+        // connected, invisible or away, so that the wait says nothing about them.
+        const reach = toBot ? null : await push.reachOf(conversationId, to)
+        // The server is stopping: a call begun now would be left ringing with nobody to end it.
+        if (closed) refuse(COULD_NOT_BE_SAVED)
+        // (Nothing is awaited from here on: two invitations cannot both find the line free.)
+        // The caller left while that was looked up: there is nobody to call for.
+        if (presence.bySocket.get(socket.id) !== user) refuse(INVALID_CALL)
+        if (byUser.has(user.userId)) refuse('You are already in a call', { reason: 'in-call' })
+
         const callee = presence.users.get(to)
         // Someone invisible is, to the caller, someone who is not connected: the same
         // answer, by the same path, with nothing awaited that would tell the two apart.
+        // Either can be rung through a notification, if they have asked for those;
+        // otherwise neither can. (Whether one is sent — they may have muted the caller,
+        // or asked not to be disturbed before they left — the caller cannot tell.)
+        const shown = callee !== undefined && presence.publicUser(callee) !== null
+        const byNotification = !toBot && push.reaches(reach)
+        // (Tried a moment ago: not again yet — the same of anyone who is not shown.)
+        const again = !toBot && !shown && triedLately(user.userId, to)
         const whyNot =
             toBot ? null
-            : callee === undefined || presence.publicUser(callee) === null ? 'unavailable'
+            : !shown ? (byNotification && !byUser.has(to) && !again ? null : 'unavailable')
             : callee.status === 'dnd' ? 'dnd'
             : byUser.has(to) ? 'busy'
             : null
         if (whyNot !== null) {
-            // They find a missed call in the conversation. (After the caller is answered.)
-            setImmediate(() => record({ conversationId, caller: user, media }, whyNot))
+            // They find a missed call in the conversation. (After the caller is answered.
+            // One for a caller who keeps trying, not one for every time.)
+            if (!again) {
+                if (!shown) noteTried(user.userId, to)
+                setImmediate(() => record({ conversationId, caller: user, media }, whyNot))
+            }
             refuse(WHY_NOT[whyNot], { reason: whyNot })
         }
+        if (!toBot && !shown) noteTried(user.userId, to)
 
         const call = begin({ caller: user, socket, to, media, conversationId })
         if (toBot) call.timers.bot = later(BOT_REPLY_DELAY_MS, () => finish(call, 'declined'))
         else {
             for (const socketId of presence.socketsOf(to)) call.ringing.add(socketId)
-            call.timers.ring = later(settings.callRingTimeoutMs, () => finish(call, 'missed'))
+            // Someone only a notification can bring to the app is given longer to get there.
+            // (Not someone who is shown as here: how long they ring must not depend on
+            // what they have muted, which is nobody else's to find out.)
+            const ringMs = !shown && byNotification ? Math.max(settings.callRingTimeoutMs, settings.callPushRingTimeoutMs) : settings.callRingTimeoutMs
+            call.timers.ring = later(ringMs, () => finish(call, 'missed'))
             presence.tellSockets([...call.ringing], 'call:incoming', incomingOf(call))
+            // And their browsers are told, unless a device of theirs is in front of them.
+            call.notified = push.ring(reach, incomingOf(call), { status: callee?.status, ringSeconds: ringMs / 1000 })
         }
         return { callId: call.callId, secret: call.caller.secret }
     }
@@ -221,14 +282,18 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
         const others = [...call.ringing].filter(socketId => socketId !== socket.id)
         call.ringing.clear()
         presence.tellSockets(others, 'call:ended', { callId: call.callId, reason: 'answered-elsewhere' })
+        stopNotifying(call, 'over', { exceptSessionId: deviceOn(user, socket) })
+        // (They are talking: nothing stands in the way of calling back if it drops.)
+        tried.delete(pair(call.caller.userId, call.callee.userId))
         tellSide(call, call.caller, 'call:accepted')
         call.timers.cap = later(settings.callMaxMs, () => finish(call, 'ended'))
         return { secret: own.secret }
     }
 
-    const decline = async ({ user, payload }) => {
+    const decline = async ({ socket, user, payload }) => {
         const { call, own } = callOf(payload, user)
         if (own !== call.callee || call.state !== 'ringing') refuse(UNKNOWN_CALL)
+        call.dealtWithOn = deviceOn(user, socket)
         finish(call, 'declined')
         return {}
     }
@@ -243,8 +308,10 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
     // Hanging up, whatever state the call is in: what a page sends as it closes.
     const end = async ({ socket, user, payload }) => {
         const { call, own } = callOf(payload, user)
-        if (call.state === 'ringing' && own === call.callee) finish(call, 'declined')
-        else if (own.socketId !== socket.id) refuse(UNKNOWN_CALL)
+        if (call.state === 'ringing' && own === call.callee) {
+            call.dealtWithOn = deviceOn(user, socket)
+            finish(call, 'declined')
+        } else if (own.socketId !== socket.id) refuse(UNKNOWN_CALL)
         else hangUp(call)
         return {}
     }
@@ -349,6 +416,9 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
     const socketJoined = (socket, user) => {
         const call = byUser.get(user.userId)
         if (call === undefined || call.state !== 'ringing' || call.callee.userId !== user.userId) return
+        // (Someone who asked not to be disturbed before they left is rung nowhere: the
+        // call only looks, to its caller, like any other to someone who is not there.)
+        if (user.status === 'dnd') return
         call.ringing.add(socket.id)
         presence.tellSockets([socket.id], 'call:incoming', incomingOf(call))
     }
@@ -356,14 +426,20 @@ export const createCallHandlers = ({ presence, settings, rateLimiter, messages, 
     /**
      * The server is stopping. Its calls go with it, as everything kept in memory does:
      * their timers are stopped, and none leaves a line (there may be nowhere to write it).
+     * A notification that says one is ringing is put right, or it would stay for good:
+     * the promise returned is of that, for whoever is stopping the process to wait for.
      */
     const close = () => {
         closed = true
+        const told = []
         for (const call of calls.values()) {
+            told.push(stopNotifying(call, call.state === 'ringing' ? 'missed' : 'over'))
             for (const timer of [...Object.values(call.timers), call.caller.lost, call.callee.lost]) clearTimeout(timer)
         }
         calls.clear()
         byUser.clear()
+        tried.clear()
+        return Promise.all(told)
     }
 
     // (A call under way does not stop because the database is out of reach for a moment.)
