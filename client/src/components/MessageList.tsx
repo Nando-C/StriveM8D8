@@ -275,6 +275,9 @@ const Message = memo(function Message({ message, tick, animateIn, sender, seenBy
   )
 })
 
+/** How far from the very end of a conversation still counts as being at its end, in pixels. */
+const AT_END_SLACK = 48
+
 export function MessageList({
   title, thread, ownUserId, group = false, joinedLater = false, canDelete = false, onLoadEarlier, onAtEndChange,
 }: MessageListProps) {
@@ -309,11 +312,40 @@ export function MessageList({
     const observer = new IntersectionObserver(
       entries => onAtEndChange(entries.some(entry => entry.isIntersecting)),
       // A little slack: a pixel or two short of the very end is still "at the end".
-      { root: scroller, rootMargin: '0px 0px 48px 0px' },
+      { root: scroller, rootMargin: `0px 0px ${AT_END_SLACK}px 0px` },
     )
     observer.observe(end.current)
     return () => observer.disconnect()
   }, [onAtEndChange])
+
+  // Less room for the conversation — a phone's keyboard coming up, the message box growing — takes
+  // it from the top: someone following the newest messages goes on seeing them.
+  // Following is given up only by scrolling back: a smooth scroll towards the end, which is still
+  // short of it for a moment, is not that.
+  const following = useRef(true)
+  useEffect(() => {
+    const scroller = root.current?.querySelector<HTMLElement>('[data-slot=scroll-area-viewport]') ?? null
+    if (scroller === null || typeof ResizeObserver === 'undefined') return
+    const atEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= AT_END_SLACK
+    let top = scroller.scrollTop
+    const scrolled = () => {
+      if (atEnd()) following.current = true
+      else if (scroller.scrollTop < top) following.current = false
+      top = scroller.scrollTop
+    }
+    let height = scroller.clientHeight
+    const observer = new ResizeObserver(() => {
+      const shorter = scroller.clientHeight < height
+      height = scroller.clientHeight
+      if (shorter && following.current) scroller.scrollTop = scroller.scrollHeight
+    })
+    scroller.addEventListener('scroll', scrolled, { passive: true })
+    observer.observe(scroller)
+    return () => {
+      scroller.removeEventListener('scroll', scrolled)
+      observer.disconnect()
+    }
+  }, [])
   const seen = useRef<{ newest?: string; oldest?: string; count: number; height: number }>({ count: 0, height: 0 })
 
   // Where to be after the list changes:
@@ -329,9 +361,11 @@ export function MessageList({
 
     if (before.count === 0 && messages.length > 0 && divider.current !== null) {
       divider.current.scrollIntoView({ block: 'center', behavior: 'instant' })
+      following.current = scroller === null || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= AT_END_SLACK
     } else if (newest !== before.newest || before.count === 0) {
       const single = before.count > 0 && messages.length - before.count === 1
       end.current?.scrollIntoView({ block: 'end', behavior: single && !reduceMotion ? 'smooth' : 'instant' })
+      following.current = true
     } else if (oldest !== before.oldest && scroller !== null) {
       scroller.scrollTop += scroller.scrollHeight - before.height
     }

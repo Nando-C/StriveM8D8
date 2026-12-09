@@ -20,6 +20,7 @@ import { useCall, type Call } from '@/hooks/useCall'
 import { useChat } from '@/hooks/useChat'
 import { useDraftFiles } from '@/hooks/useDraftFiles'
 import { usePush } from '@/hooks/usePush'
+import { useVisibleHeight } from '@/hooks/useVisibleHeight'
 import { isEngaged } from '@/lib/call/callState'
 import type { Candidate, OpenConversation, OpenGroup } from '@/lib/chatSelectors'
 import { fade } from '@/lib/motion'
@@ -111,6 +112,7 @@ function GroupDetailsButton(props: GroupDetailsButtonProps) {
 
 function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof useChat>; call: Call; config: ServerConfig; username: string }) {
   const [creatingGroup, setCreatingGroup] = useState(false)
+  useVisibleHeight()
   const online = chat.connected && chat.phase === 'loggedIn'
   // Notifications on this device: for accounts, where the server sends any.
   const push = usePush({
@@ -138,7 +140,8 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
   const offscreen = chat.lastIncoming !== null && chat.lastIncoming.conversationId !== chat.selected ? chat.lastIncoming : null
 
   return (
-    <div className="flex h-svh flex-col">
+    // (As tall as the screen — or, with a phone's keyboard up, as what is left of it: useVisibleHeight.)
+    <div className="flex h-(--visible-height,100svh) flex-col">
       <ConnectionBanner
         connected={chat.connected}
         everConnected={chat.everConnected}

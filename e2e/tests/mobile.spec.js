@@ -48,6 +48,59 @@ test('on a phone, the list and the conversation take turns on screen', async ({ 
     expect(ana.consoleErrors).toEqual([])
 })
 
+test('on a phone, a keyboard takes its room from the conversation, never from the top of the page', async ({ browser }) => {
+    const [anaName, benName] = [unique('ana'), unique('ben')]
+    const ana = await openApp(browser, phone)
+    await joinAsGuest(ana, anaName)
+    await signedInAs(ana, anaName)
+    const ben = await openApp(browser)
+    await joinAsGuest(ben, benName)
+    await person(ana, benName).tap()
+    const say = async text => {
+        await composer(ana).fill(text)
+        await ana.getByRole('button', { name: 'Send', exact: true }).tap()
+        await expect(composer(ana)).toHaveValue('')
+    }
+    const box = element => element.evaluate(node => {
+        const { top, bottom } = node.getBoundingClientRect()
+        return { top, bottom }
+    })
+    // (No keyboard comes up in this browser. What the app does about one is to hold the height that
+    // is left — useVisibleHeight, tested with the client — and this is what the page makes of it.)
+    const keyboard = up => ana.evaluate(left => {
+        if (left === null) document.documentElement.style.removeProperty('--visible-height')
+        else document.documentElement.style.setProperty('--visible-height', `${left}px`)
+    }, up ? LEFT : null)
+    const LEFT = 480
+
+    // A couple of messages: with the keyboard up they are all still there, under the header.
+    await say('one')
+    await say('two')
+    const back = ana.getByRole('button', { name: 'Back to chats' })
+    const before = await box(bubbles(ana).first())
+    await keyboard(true)
+    expect((await box(composer(ana))).bottom).toBeLessThanOrEqual(LEFT)
+    expect((await box(back)).top).toBeGreaterThanOrEqual(0)
+    expect(Math.abs((await box(bubbles(ana).first())).top - before.top)).toBeLessThan(1)
+    expect((await box(bubbles(ana).last())).bottom).toBeLessThan((await box(composer(ana))).top)
+    expect(await ana.evaluate(() => window.scrollY)).toBe(0)
+    await keyboard(false)
+
+    // More than fits: the newest message stays in sight, the oldest go under the header.
+    const tall = Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join('\n')
+    for (const name of ['three', 'four', 'five']) await say(`${name}\n${tall}`)
+    await expect(bubbles(ana).last()).toBeInViewport({ ratio: 1 })
+    await keyboard(true)
+    await expect.poll(async () => (await box(bubbles(ana).last())).bottom).toBeLessThan((await box(composer(ana))).top + 1)
+    expect((await box(back)).top).toBeGreaterThanOrEqual(0)
+
+    // And so it does while the message box grows.
+    await composer(ana).fill(tall)
+    await expect.poll(async () => (await box(bubbles(ana).last())).bottom).toBeLessThan((await box(composer(ana))).top + 1)
+    expect((await box(composer(ana))).bottom).toBeLessThanOrEqual(LEFT)
+    expect(ana.consoleErrors).toEqual([])
+})
+
 test('on a phone, the entry screen and the account menu fit and work', async ({ browser }) => {
     const name = unique('cal')
     const cal = await openApp(browser, phone)
