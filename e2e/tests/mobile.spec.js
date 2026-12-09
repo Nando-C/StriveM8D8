@@ -21,8 +21,14 @@ test('on a phone, the list and the conversation take turns on screen', async ({ 
     await person(ana, benName).tap()
     await expect(people(ana)).toBeHidden()
     await expect(composer(ana)).toBeVisible()
-    await send(ana, 'from my phone')
-    await expect(bubbles(ana)).toHaveText(['from my phone'])
+    // On a phone Enter begins a line; the button is what sends, and the keyboard's place stays in the box.
+    await composer(ana).fill('from')
+    await composer(ana).press('Enter')
+    await composer(ana).pressSequentially('my phone')
+    await expect(bubbles(ana)).toHaveCount(0)
+    await ana.getByRole('button', { name: 'Send', exact: true }).tap()
+    await expect(bubbles(ana)).toHaveText(['from\nmy phone'], { useInnerText: true })
+    await expect(composer(ana)).toBeFocused()
 
     await ana.getByRole('button', { name: 'Back to chats' }).tap()
     await expect(composer(ana)).toBeHidden()
@@ -33,7 +39,7 @@ test('on a phone, the list and the conversation take turns on screen', async ({ 
     await send(ben, 'got it')
     await expect(chat(ana, benName)).toContainText('1 unread message')
     await chat(ana, benName).tap()
-    await expect(bubbles(ana)).toHaveText(['from my phone', 'got it'])
+    await expect(bubbles(ana)).toHaveText(['from my phone', 'got it'])  // (as text content: a line break reads as nothing)
     await expect(chats(ana)).toBeHidden()
 
     // Nothing is wider than the screen.

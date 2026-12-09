@@ -4,6 +4,7 @@ import {
   chatButton, conversation, disconnect, dm, fakeSocket, idOf, loginAs, message, messageBox, messageRow, messages, personButton, renderApp,
   sendButton, serverSays, user,
 } from '@/test/harness'
+import { mediaQueries } from '@/test/setup'
 import type { Message, SendMessagePayload } from '@/types/protocol'
 
 /** A valid message id: 24 hex digits, sorting in the order of `n`. */
@@ -129,6 +130,38 @@ describe('sending messages', () => {
     expect(messages()).toEqual(['hello bob'])
     expect(messageRow('hello bob')).toHaveTextContent('Sending…')
     expect(messageBox('bob')).toHaveValue('')
+  })
+
+  it('begins a new line with Shift+Enter, and sends the lines as written', async () => {
+    const events = await openChatWithBob()
+    await events.type(messageBox('bob'), 'first line{Shift>}{Enter}{/Shift}second line')
+
+    expect(fakeSocket.emitted.filter(sent => sent.event === 'sendmessage')).toHaveLength(0)
+    expect(messageBox('bob')).toHaveValue('first line\nsecond line')
+
+    await events.keyboard('{Enter}')
+
+    expect((fakeSocket.last('sendmessage').payload as SendMessagePayload).text).toBe('first line\nsecond line')
+    expect(messageBox('bob')).toHaveValue('')
+  })
+
+  it('on a phone, begins a new line with Enter and sends with the button', async () => {
+    mediaQueries.handheld = true
+    try {
+      const events = await openChatWithBob()
+      await events.type(messageBox('bob'), 'first line{Enter}second line')
+
+      expect(fakeSocket.emitted.filter(sent => sent.event === 'sendmessage')).toHaveLength(0)
+      expect(messageBox('bob')).toHaveValue('first line\nsecond line')
+
+      await events.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect((fakeSocket.last('sendmessage').payload as SendMessagePayload).text).toBe('first line\nsecond line')
+      // The cursor is back in the box: on a phone that is what keeps the keyboard up.
+      expect(messageBox('bob')).toHaveFocus()
+    } finally {
+      mediaQueries.handheld = false
+    }
   })
 
   it('marks the message sent when the server acknowledges it', async () => {
