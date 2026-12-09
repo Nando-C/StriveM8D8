@@ -1,4 +1,4 @@
-// Wire protocol shared with the server (see ../../../src/sockets/ and the root README).
+// Wire protocol shared with the server (see ../../../src/sockets/ and docs/protocol.md).
 //
 // These types are a hand-maintained copy, on purpose: the server is plain JavaScript and the
 // two packages are independent, so there is no shared-types package. When the server's
