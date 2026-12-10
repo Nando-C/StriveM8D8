@@ -160,6 +160,8 @@ describe('sending messages', () => {
   it('on a phone, begins a new line with Enter and sends with the button', async () => {
     mediaQueries.handheld = true
     const events = await openChatWithBob()
+    // Opening a conversation does not bring the keyboard up: the box takes the focus only when tapped.
+    expect(messageBox('bob')).not.toHaveFocus()
     await events.type(messageBox('bob'), 'first line{Enter}second line')
 
     expect(fakeSocket.sent('sendmessage')).toHaveLength(0)

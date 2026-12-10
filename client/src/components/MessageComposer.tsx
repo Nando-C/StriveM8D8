@@ -192,7 +192,8 @@ export function MessageComposer({
           aria-describedby={blockedReason === null ? undefined : 'composer-blocked'}
           placeholder={blockedReason ?? `Message ${recipient}`}
           autoComplete="off"
-          autoFocus
+          // (Not on a phone: there the focus brings the keyboard up over a conversation only just opened.)
+          autoFocus={!isHandheld()}
           maxLength={2000}
           value={text}
           onChange={event => setText(event.target.value)}

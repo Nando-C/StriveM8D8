@@ -359,6 +359,10 @@ const HOLD_SLACK = 10
 /** How far a message is pulled to the right before letting go means "reply", in pixels. */
 const PULL_TO_REPLY = 64
 
+// The one menu that is open, if any: how to close it. (One for the whole page — a press
+// anywhere else while it is open closes it, and does nothing more.)
+const openMenu: { close: (() => void) | null } = { close: null }
+
 // A message's bubble on a phone, where there is no room for buttons beside every message
 // and no pointer to show them to: pulled to the right it is answered, and held down it
 // opens a menu. (Sideways only: up and down is still the conversation scrolling.)
@@ -375,6 +379,14 @@ function TouchBubble({ words, className, actions, children }: { words: boolean; 
     resting.current = null
   }
   useEffect(() => letGo, [])
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    openMenu.close = close
+    return () => {
+      if (openMenu.close === close) openMenu.close = null
+    }
+  }, [open])
   const Bubble = words ? motion.p : motion.div
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -397,6 +409,13 @@ function TouchBubble({ words, className, actions, children }: { words: boolean; 
             if (event.pointerType === 'mouse') return
             bubble.current = event.currentTarget
             letGo()
+            // A menu is open, this message's or another's: this press closes it, and is nothing
+            // else — not the start of a hold, a pull, or a tap on what is under the finger.
+            if (openMenu.close !== null) {
+              openMenu.close()
+              held.current = true
+              return
+            }
             held.current = false
             const timer = window.setTimeout(() => {
               resting.current = null
@@ -418,6 +437,7 @@ function TouchBubble({ words, className, actions, children }: { words: boolean; 
             event.preventDefault()
             if (resting.current !== null) held.current = true
             letGo()
+            openMenu.close?.()
             setOpen(true)
           }}
           onClickCapture={event => {
