@@ -143,7 +143,7 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
 
   return (
     // (As tall as the screen — or, with a phone's keyboard up, as what is left of it: useVisibleHeight.)
-    <div ref={shell} className="flex h-(--visible-height,100svh) flex-col">
+    <div ref={shell} className="fixed inset-x-0 top-(--visible-top,0px) flex h-(--visible-height,100dvh) flex-col overscroll-none bg-background">
       <ConnectionBanner
         connected={chat.connected}
         everConnected={chat.everConnected}

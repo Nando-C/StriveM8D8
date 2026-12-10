@@ -82,7 +82,14 @@ test('on a phone, a keyboard takes its room from the conversation, never from th
     expect(Math.abs((await box(bubbles(ana).first())).top - before.top)).toBeLessThan(1)
     expect((await box(bubbles(ana).last())).bottom).toBeLessThan((await box(composer(ana))).top)
     expect(await ana.evaluate(() => window.scrollY)).toBe(0)
+    // Where the browser slides what is seen instead (an iPhone), the app goes with it.
+    await ana.evaluate(() => document.documentElement.style.setProperty('--visible-top', '120px'))
+    expect((await box(back)).top).toBeGreaterThanOrEqual(120)
+    expect((await box(composer(ana))).bottom).toBeLessThanOrEqual(LEFT + 120)
+    await ana.evaluate(() => document.documentElement.style.removeProperty('--visible-top'))
     await keyboard(false)
+    // The page behind the app has nothing in it: there is nothing to drag up and down.
+    expect(await ana.evaluate(() => document.scrollingElement.scrollHeight <= window.innerHeight)).toBe(true)
 
     // More than fits: the newest message stays in sight, the oldest go under the header.
     const tall = Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join('\n')

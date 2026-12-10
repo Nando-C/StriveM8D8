@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useVisibleHeight, VISIBLE_HEIGHT } from '@/hooks/useVisibleHeight'
+import { useVisibleHeight, VISIBLE_HEIGHT, VISIBLE_TOP } from '@/hooks/useVisibleHeight'
 
 /** What a browser says can be seen of the page; a keyboard makes it shorter and may slide it. */
 const visualViewport = (height: number) => {
@@ -64,6 +64,25 @@ describe('the height left by a keyboard', () => {
 
     seen.becomes({ offsetTop: 180 }, 'scroll')
     expect(scrollTo).toHaveBeenCalledWith(0, 0)
+  })
+
+  it('moves the app down to the part that is seen, where the page stays slid (an iPhone)', () => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const top = () => document.documentElement.style.getPropertyValue(VISIBLE_TOP)
+    const seen = visualViewport(window.innerHeight)
+    const { unmount } = renderHook(() => useVisibleHeight(shell))
+
+    seen.becomes({ height: window.innerHeight - 300, offsetTop: 180 }, 'scroll')
+    expect(top()).toBe('180px')
+    // The user scrolls it back by hand, or the keyboard goes.
+    seen.becomes({ offsetTop: 0 }, 'scroll')
+    expect(top()).toBe('')
+    seen.becomes({ offsetTop: 120 }, 'scroll')
+    seen.becomes({ height: window.innerHeight, offsetTop: 0 })
+    expect(top()).toBe('')
+    seen.becomes({ height: window.innerHeight - 300, offsetTop: 90 }, 'scroll')
+    unmount()
+    expect(top()).toBe('')
   })
 
   it('leaves the page where the browser put it while a field outside the app’s own element — a dialog’s — is being typed in', () => {
