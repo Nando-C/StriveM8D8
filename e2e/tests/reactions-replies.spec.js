@@ -133,6 +133,9 @@ test('in a group, on a phone: reactions say who, and a reply names whose message
     await send(ana.page, 'who brings the map?')
     await chat(ben.page, 'Trip').click()
     await chat(cal, 'Trip').tap()
+    // Opening a conversation on a phone does not bring the keyboard up.
+    await expect(log(cal)).toBeVisible()
+    await expect(composer(cal)).not.toBeFocused()
 
     // On the phone there are no buttons beside a message: it is held down for its menu…
     const theirs = row(cal, 'who brings the map?').locator('[data-bubble]')
@@ -144,6 +147,17 @@ test('in a group, on a phone: reactions say who, and a reply names whose message
     await reactWith(ben.page, 'who brings the map?', 'Thumbs up')
     await expect(reactions(ana.page, 'who brings the map?')).toHaveText(['👍2'])
     await expect(reactions(ana.page, 'who brings the map?')).toHaveAttribute('title', new RegExp(`^(${calName}, ${ben.name}|${ben.name}, ${calName})$`))
+
+    // Only one menu at a time: holding another message while one is open closes it, and opens no second.
+    await send(ana.page, 'and the tent?')
+    const other = row(cal, 'and the tent?').locator('[data-bubble]')
+    await expect(other).toBeVisible()
+    // (The lower message first: its menu opens beneath it, and leaves the one above in reach.)
+    await finger.hold(other)
+    await expect(cal.getByRole('group', { name: 'React with' })).toHaveCount(1)
+    await finger.hold(theirs)
+    await expect(cal.getByRole('group', { name: 'React with' })).toHaveCount(0)
+    await expect(composer(cal)).not.toBeFocused()
 
     // …and pulled to the right to answer it. A short pull, or scrolling past it, answers nothing.
     const bar = cal.getByRole('group', { name: 'Reply' })

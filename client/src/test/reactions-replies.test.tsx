@@ -231,6 +231,27 @@ describe('on a phone', () => {
     expect(await screen.findByRole('group', { name: 'React with' })).toBeInTheDocument()
   })
 
+  it('holding another message while a menu is open closes that menu, and opens no second one', async () => {
+    mediaQueries.handheld = true
+    await open([said(1, 'bob', 'from bob'), said(2, 'bob', 'and another')])
+    const first = messageRow('from bob').querySelector('[data-bubble]')!
+    const second = messageRow('and another').querySelector('[data-bubble]')!
+
+    fireEvent.pointerDown(first, { pointerType: 'touch', clientX: 50, clientY: 50 })
+    await screen.findByRole('group', { name: 'React with' }, { timeout: 2000 })
+    fireEvent.pointerUp(first, { pointerType: 'touch' })
+
+    fireEvent.pointerDown(second, { pointerType: 'touch', clientX: 50, clientY: 90 })
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'React with' })).not.toBeInTheDocument())
+    await new Promise(resolve => setTimeout(resolve, 600))
+    fireEvent.pointerUp(second, { pointerType: 'touch' })
+    expect(screen.queryByRole('group', { name: 'React with' })).not.toBeInTheDocument()
+
+    // The next hold opens its menu as usual.
+    fireEvent.pointerDown(second, { pointerType: 'touch', clientX: 50, clientY: 90 })
+    expect(await screen.findByRole('group', { name: 'React with' }, { timeout: 2000 })).toBeInTheDocument()
+  })
+
   it('a tap, or a finger that moves on, opens nothing', async () => {
     mediaQueries.handheld = true
     await open([said(1, 'bob', 'from bob')])

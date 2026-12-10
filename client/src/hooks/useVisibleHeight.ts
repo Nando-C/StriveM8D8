@@ -3,6 +3,9 @@ import { useEffect, type RefObject } from 'react'
 /** Less than this missing from the window is a toolbar coming or going, not a keyboard. */
 const KEYBOARD_AT_LEAST = 120
 
+/** How long after a field takes the focus the page is looked at once more: the keyboard's own sliding takes about this. */
+const AFTER_FOCUS_MS = 350
+
 /** The custom property that holds how tall the part of the page not under a keyboard is. */
 export const VISIBLE_HEIGHT = '--visible-height'
 
@@ -39,11 +42,24 @@ export const useVisibleHeight = (shell: RefObject<HTMLElement | null>) => {
       if (typingInside && (seen.offsetTop > 0 || window.scrollY > 0)) window.scrollTo(0, 0)
     }
     follow()
+    // (The page itself being slid is told by the window, not by the visual viewport — and Safari
+    // slides it a moment after the field has the focus, with nothing else said.)
+    let later = 0
+    const soon = () => {
+      follow()
+      window.clearTimeout(later)
+      later = window.setTimeout(follow, AFTER_FOCUS_MS)
+    }
     seen.addEventListener('resize', follow)
     seen.addEventListener('scroll', follow)
+    window.addEventListener('scroll', follow)
+    document.addEventListener('focusin', soon)
     return () => {
+      window.clearTimeout(later)
       seen.removeEventListener('resize', follow)
       seen.removeEventListener('scroll', follow)
+      window.removeEventListener('scroll', follow)
+      document.removeEventListener('focusin', soon)
       root.style.removeProperty(VISIBLE_HEIGHT)
     }
   }, [shell])
