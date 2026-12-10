@@ -31,6 +31,8 @@ import type {
   OwnStatus,
   PresencePayload,
   PublicUser,
+  Quote,
+  ReactionPayload,
   ReceiptPayload,
   SetStatusPayload,
   UserLeftPayload,
@@ -100,6 +102,7 @@ export const useChat = () => {
       dispatch({ type: 'conversationRemoved', conversationId: id })
     const onMessageDeleted = ({ conversationId, id }: MessageDeletedPayload) =>
       dispatch({ type: 'messageDeleted', conversationId, id })
+    const onReaction = (payload: ReactionPayload) => dispatch({ type: 'reaction', payload })
     const onMessage = (payload: Message, ack?: () => void) => {
       dispatch({ type: 'messageReceived', payload, receivedAt: Date.now() })
       // This device has it: that is what moves the sender's tick from "sent" to "delivered".
@@ -127,6 +130,7 @@ export const useChat = () => {
       on('conversationUpdated', onConversationUpdated)
       on('conversationRemoved', onConversationRemoved)
       on('messageDeleted', onMessageDeleted)
+      on('reaction', onReaction)
       on('message', onMessage)
       on('receipt', onReceipt)
       on('history', onHistory)
@@ -294,13 +298,16 @@ export const useChat = () => {
 
   const canSend = loggedIn && open !== null && open.counterpart?.gone !== true
 
-  /** `attachments`: files already uploaded for this conversation, as the message will carry them. */
-  const sendMessage = (text: string, attachments: Attachment[] = []) => {
+  /**
+   * `attachments`: files already uploaded for this conversation, as the message will carry them.
+   * `replyTo`: the message this one answers, as it is shown above the answer.
+   */
+  const sendMessage = (text: string, attachments: Attachment[] = [], replyTo: Quote | null = null) => {
     const conversationId = state.selected
     if (!canSend || conversationId === null) return
 
     const clientId = crypto.randomUUID()
-    dispatch({ type: 'sendStarted', conversationId, clientId, text, attachments, timestamp: Date.now() })
+    dispatch({ type: 'sendStarted', conversationId, clientId, text, attachments, ...(replyTo === null ? {} : { replyTo }), timestamp: Date.now() })
 
     // Without a timeout the callback is never called if the connection drops first,
     // and the message would stay "pending" forever.
@@ -309,6 +316,7 @@ export const useChat = () => {
       .emit('sendmessage', {
         conversationId, text, clientId,
         ...(attachments.length > 0 ? { attachments: attachments.map(file => file.id) } : {}),
+        ...(replyTo === null ? {} : { replyTo: replyTo.id }),
       }, (error, response) => {
         // A message that was refused leaves its files uploaded and waiting, where they
         // would stand in the way of attaching anything else: their places are given back.

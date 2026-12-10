@@ -161,3 +161,44 @@ test('a long conversation loads a page at a time and keeps the reader’s place'
     await expect(messageRow(ana, 'message 7')).toBeInViewport()
     await expect(bubbles(ana).last()).not.toBeInViewport()
 })
+
+test('a long message: the box grows with it, never sideways, and its lines arrive as written', async ({ browser }) => {
+    const { ana, ben, anaName, benName } = await twoGuests(browser)
+    await person(ana, benName).click()
+    const box = composer(ana)
+    const height = () => box.evaluate(element => element.getBoundingClientRect().height)
+    const scrolls = () => box.evaluate(element => element.scrollHeight > element.clientHeight + 1)
+    const oneLine = await height()
+
+    // A paragraph wraps instead of running off the side of the box.
+    await box.fill('a long thought '.repeat(40))
+    expect(await height()).toBeGreaterThan(oneLine * 2)
+    expect(await box.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    expect(await scrolls()).toBe(false)
+
+    // Far more than it will grow to: it stops at twelve lines (or two fifths of the window) and scrolls.
+    await box.fill(Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n'))
+    const tallest = await height()
+    expect(tallest).toBeLessThanOrEqual(Math.max(oneLine * 12, ana.viewportSize().height * 0.4) + 1)
+    expect(tallest).toBeLessThan(ana.viewportSize().height / 2)
+    expect(await scrolls()).toBe(true)
+
+    // Shift+Enter begins a line, Enter sends — and the box is one line again.
+    await box.fill('first line')
+    await box.press('Shift+Enter')
+    await box.pressSequentially('second line')
+    await box.press('Enter')
+    await expect(box).toHaveValue('')
+    expect(await height()).toBe(oneLine)
+    await expect(box).toBeFocused()
+
+    // Two lines in the conversation, one in the list of chats.
+    await chat(ben, anaName).click()
+    for (const page of [ana, ben]) {
+        const bubble = bubbles(page).last()
+        await expect(bubble).toHaveText('first line\nsecond line', { useInnerText: true })
+        expect(await bubble.evaluate(element => element.getBoundingClientRect().height))
+            .toBeGreaterThan(await bubbles(page).last().evaluate(element => parseFloat(getComputedStyle(element).lineHeight) * 2))
+    }
+    await expect(chat(ana, benName)).toContainText('first line second line')
+})

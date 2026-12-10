@@ -1,6 +1,7 @@
 import { describeCall, isMissedCall } from '@/lib/callEvents'
 import { describeGroupEvent } from '@/lib/groupEvents'
-import type { Attachment, Message, MessageKind } from '@/types/protocol'
+import { sameReactions, withReaction } from '@/lib/reactions'
+import type { Attachment, Message, MessageKind, Quote, Reaction, ReactionPayload } from '@/types/protocol'
 
 export type MessageStatus = 'sent' | 'pending' | 'failed'
 
@@ -22,6 +23,9 @@ export interface LocalMessage {
   data?: unknown
   /** Files sent with it. */
   attachments?: Attachment[]
+  /** The message it answers. */
+  replyTo?: Quote
+  reactions?: Reaction[]
   timestamp: number
   /** Sent by the logged-in user (from this device or another). */
   own: boolean
@@ -71,9 +75,30 @@ export const filesLabel = (count: number) => (count === 1 ? '1 file' : `${count}
 
 /** What is left of a message once its author has deleted it. */
 export const asDeleted = (message: LocalMessage): LocalMessage => {
-  const { data: _data, attachments: _attachments, ...kept } = message
+  const { data: _data, attachments: _attachments, replyTo: _replyTo, reactions: _reactions, ...kept } = message
   return { ...kept, kind: 'deleted', text: '' }
 }
+
+/** What a message answering this one shows of it (as the server cuts it). */
+export const quoteOf = (message: LocalMessage & { id: string }): Quote => ({
+  id: message.id,
+  from: message.from,
+  fromName: message.fromName,
+  text: previewOf(message.text),
+  ...(message.attachments?.length ? { attachments: message.attachments.length } : {}),
+})
+
+/** A quote of a message that has been deleted: who wrote it, and none of its words. */
+export const asDeletedQuote = (quote: Quote): Quote =>
+  quote.missing !== undefined ? quote : { id: quote.id, from: quote.from, fromName: quote.fromName, text: null, missing: 'deleted' }
+
+/** The words standing for a quoted message. */
+export const quoteLine = (quote: Quote) =>
+  quote.missing === 'deleted' ? 'Deleted message'
+    : quote.missing === 'expired' ? 'Message no longer available'
+    : quote.missing === 'unavailable' ? 'A message from before you joined'
+      : quote.text !== null && quote.text !== '' ? quote.text
+        : filesLabel(quote.attachments ?? 0)
 
 export const UNCONFIRMED = 'Delivery unconfirmed: the connection was lost'
 
@@ -91,11 +116,23 @@ export const fromServer = (message: Message, ownUserId: string, arrivedAt: numbe
     text: message.text ?? '',
     ...(message.data === undefined ? {} : { data: message.data }),
     ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+    ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
+    ...(message.reactions === undefined ? {} : { reactions: message.reactions }),
     timestamp: message.timestamp,
     own,
     status: 'sent',
     arrivedAt,
   }
+}
+
+/** One person's reaction (or taking back of one) applied to the message it is about, if that is held and was said. */
+export const withReactionTo = (messages: LocalMessage[], { id, userId, username, emoji }: ReactionPayload): LocalMessage[] => {
+  const index = messages.findIndex(message => message.id === id && isSaid(message))
+  if (index === -1) return messages
+  const { reactions, ...rest } = messages[index]
+  const next = withReaction(reactions, { userId, username, emoji })
+  if (sameReactions(reactions, next)) return messages
+  return messages.with(index, next === undefined ? rest : { ...rest, reactions: next })
 }
 
 const byTimeThenId = (a: LocalMessage, b: LocalMessage) =>
@@ -106,19 +143,40 @@ const byTimeThenId = (a: LocalMessage, b: LocalMessage) =>
  *
  * - confirmed messages are unique by server id, so a message received live and then again
  *   in history appears once (and one that is already there keeps its place and its key);
+ * - `heardLive`, the reactions heard of since this connection began, hold against whatever a
+ *   page says of the same message and person: the page may have been read before them;
  * - the user's unconfirmed messages (pending or failed, no server id yet) are kept, after
  *   the confirmed ones — unless a confirmed message carries the same clientId, in which
  *   case that local item *is* that message and the confirmed one takes its place. That is
  *   what rescues a send whose acknowledgement was lost.
  */
-export const mergeConfirmed = (existing: LocalMessage[], incoming: LocalMessage[]): LocalMessage[] => {
+export const mergeConfirmed = (existing: LocalMessage[], incoming: LocalMessage[], heardLive: ReactionPayload[] = []): LocalMessage[] => {
   const confirmed = new Map<string, LocalMessage>()
   for (const message of existing) {
     if (message.id !== null) confirmed.set(message.id, message)
   }
   for (const message of incoming) {
+    if (message.id === null) continue
+    const held = confirmed.get(message.id)
     // A copy from history must not replace one that arrived live: it would lose `arrivedAt`.
-    if (message.id !== null && !(confirmed.has(message.id) && message.arrivedAt === null)) confirmed.set(message.id, message)
+    if (held === undefined || message.arrivedAt !== null) confirmed.set(message.id, message)
+    // But it knows what happened to the message while this page was not connected: that it
+    // was deleted, who reacted to it since, and whether what it answers is still there.
+    // (A page can also be older than what is held — read before something that has since
+    // been heard of live. So nothing deleted comes back from one; and the reactions
+    // `heardLive` since this connection began are put back over it, below.)
+    else if (message.kind === 'deleted') {
+      if (held.kind !== 'deleted') confirmed.set(message.id, asDeleted(held))
+    } else if (held.kind !== 'deleted') {
+      const quote = message.replyTo?.missing !== undefined && held.replyTo?.missing === undefined ? message.replyTo : held.replyTo
+      if (sameReactions(held.reactions, message.reactions) && quote === held.replyTo) continue
+      const { reactions: _reactions, replyTo: _replyTo, ...rest } = held
+      confirmed.set(message.id, {
+        ...rest,
+        ...(quote === undefined ? {} : { replyTo: quote }),
+        ...(message.reactions === undefined ? {} : { reactions: message.reactions }),
+      })
+    }
   }
 
   const confirmedClientIds = new Set<string>()
@@ -130,5 +188,5 @@ export const mergeConfirmed = (existing: LocalMessage[], incoming: LocalMessage[
     message => message.id === null && !(message.clientId !== null && confirmedClientIds.has(message.clientId)),
   )
 
-  return [...[...confirmed.values()].sort(byTimeThenId), ...unconfirmed]
+  return [...heardLive.reduce(withReactionTo, [...confirmed.values()].sort(byTimeThenId)), ...unconfirmed]
 }

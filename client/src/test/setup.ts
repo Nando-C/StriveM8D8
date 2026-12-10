@@ -19,12 +19,12 @@ MotionGlobalConfig.skipAnimations = true
 export const serverConfig: { current: object | null } = { current: null }
 
 /** Controls what `prefers-reduced-motion` and friends report. */
-export const mediaQueries = { reducedMotion: false }
+export const mediaQueries = { reducedMotion: false, handheld: false }
 
 // jsdom lacks a few browser APIs the UI components rely on.
 window.matchMedia = (query: string) =>
   ({
-    matches: query.includes('prefers-reduced-motion') ? mediaQueries.reducedMotion : false,
+    matches: query.includes('prefers-reduced-motion') ? mediaQueries.reducedMotion : query.includes('pointer: coarse') ? mediaQueries.handheld : false,
     media: query,
     onchange: null,
     addEventListener: () => {},
@@ -42,6 +42,7 @@ window.ResizeObserver = class {
 
 beforeEach(() => {
   mediaQueries.reducedMotion = false
+  mediaQueries.handheld = false
   serverConfig.current = { signup: 'open', guests: true, protocol: 1 }
   // The one thing the client may fetch is the server's /config; anything else is a mistake.
   vi.stubGlobal(

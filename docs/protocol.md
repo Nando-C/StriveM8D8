@@ -12,10 +12,11 @@ People are identified by a permanent `userId`; usernames are labels. No event ca
 | Event | Payload | Reply |
 |-------|---------|-------|
 | `login` | one of the three forms below | `loggedin` or `loginError` |
-| `sendmessage` | `{ conversationId, text, clientId, attachments? }` + acknowledgement callback | The acknowledgement (below) |
+| `sendmessage` | `{ conversationId, text, clientId, attachments?, replyTo? }` + acknowledgement callback | The acknowledgement (below) |
 | `getHistory` | `{ conversationId, before? }` | `history` or `historyError` |
 | `markRead` | `{ conversationId, upTo }` + acknowledgement callback | `{ ok: true }` or `{ ok: false, message }` |
 | `deleteMessage` | `{ id }` + acknowledgement callback | `{ ok: true }` or `{ ok: false, message }` — your own messages only |
+| `react` | `{ id, emoji }` + acknowledgement callback | `{ ok: true }` or `{ ok: false, message }` — then `reaction`, to you as to everyone else |
 | `requestUpload` | `{ conversationId, name, type, size, width?, height?, durationMs?, placeholder? }` + acknowledgement callback | `{ ok: true, fileId, uploadUrl, headers, expiresInSeconds }` or `{ ok: false, message }` — accounts only |
 | `cancelUpload` | `{ fileId }` + acknowledgement callback | `{ ok: true }` or `{ ok: false, message }` — your own upload, before it is sent |
 | `getFileUrl` | `{ fileId, download? }` + acknowledgement callback | `{ ok: true, url, expiresInSeconds }` or `{ ok: false, message }` |
@@ -59,7 +60,9 @@ Any form may also carry `visible: false`, from a page that is open behind someth
 - `before`, `upTo`: a *position*, `{ ts, id }` — a message's `timestamp` and `id`. `before` asks for the page of history that ends just before it. `upTo` says how far the conversation has been read; it only ever moves forward, and never past the last message. The client in this repository sends it only while the conversation is really being read — the page visible, the window in front, the newest message on screen — and at most once a second. Reading also counts as having received. A message is recorded as *delivered* when a device acknowledges it, and when a login hands a device its conversation list.
 
 - `status`: `online`, `away`, `dnd` or `invisible`. `text`: up to 80 characters, `""` to remove it. `clearAfterMinutes`: how long the text stays, from 1 minute to a week; `null` or absent keeps it until it is changed. Only what is given changes. The choice is stored with the identity, so it is the same after a reload and on every device.
-- Failure messages of the smaller requests — `setStatus`: `Invalid status`, `A status message can be at most 80 characters`, `Status could not be saved`; `setIdle` and `setAttention`: `Invalid request`; `markRead`: `Invalid position`, `Unknown conversation`, `Could not be saved`; `deleteMessage`: `Unknown message`, `Could not be saved`; and for all of them `Not logged in` and `Too many requests, slow down`.
+- Failure messages of the smaller requests — `setStatus`: `Invalid status`, `A status message can be at most 80 characters`, `Status could not be saved`; `setIdle` and `setAttention`: `Invalid request`; `markRead`: `Invalid position`, `Unknown conversation`, `Could not be saved`; `deleteMessage`: `Unknown message`, `Could not be saved`; `react`: `Invalid reaction`, `Unknown message`, `Could not be saved`; and for all of them `Not logged in` and `Too many requests, slow down`.
+- `replyTo`: the `id` of the message this one answers — something said (`kind: "text"`) in the same conversation, that the sender can read. The server keeps what the answer shows of it (who wrote it, its first 80 characters on one line, how many files it had) with the answer, and sends it as `replyTo` on the message. A first message to someone cannot answer anything.
+- `react`: `emoji` is one of 👍 ❤️ 😂 😮 😢 🙏, or `null` (or absent) to take your reaction back. Each member has at most one reaction per message: another choice replaces the first. Only what was said can be reacted to, and only by a member who can read it. A reaction is not a message: it is not counted as unread and nobody is notified of it.
 - `idle`: whether nobody is using this connection's page. The client in this repository sends `true` after five minutes without input and `false` at the next input. A user is shown as away only while *all* of their connections are idle, and only if what they chose is `online`.
 
 ### Groups
@@ -83,7 +86,7 @@ Failure messages: `A group name must be 1 to 50 characters`, `Choose at least on
 { ok: false, message }          // nothing was saved or delivered
 ```
 
-Failure messages: `Invalid message`, `Not logged in`, `Unknown conversation` (it does not exist, or you are not in it — deliberately the same answer), `This person is no longer here`, `Message could not be saved`, `Too many requests, slow down`.
+Failure messages: `Invalid message`, `Not logged in`, `Unknown conversation` (it does not exist, or you are not in it — deliberately the same answer), `Unknown message` (what `replyTo` names is not a message said in that conversation that you can read, or has been deleted), `This person is no longer here`, `Message could not be saved`, `Too many requests, slow down`.
 
 ### Accounts
 
@@ -123,7 +126,8 @@ The recovery code is shown once and is the only way back into an account whose p
 | `receipt` | Whoever wrote the messages it covers, on every connection | `{ conversationId, userId, deliveredUpTo, readUpTo }` | Another member has received or read further. Positions only move forward. This is what the ticks on your own messages are worked out from — so in a group it is sent only to the authors of what was just received or read, not to every member (one message to a group of 20 is 19 of these, not 380); everyone finds all positions in `members` at their next login. It can arrive before `conversationUpdated` describes a brand-new conversation: keep it and apply it then. Someone who joined a group later is not sent a position from before they joined (it would name an earlier message); for them it is `null`, here and in `members`. |
 | `conversationUpdated` | Each member, separately | `{ conversation }` | A conversation is new to you or something about it changed (it was just created; the other person is gone; another of your devices read it; a group's members, admin or name changed). Replaces what you had. After the first message of a one-to-one conversation it arrives *after* the `message`; for a change to a group, *before* the system message that records it. |
 | `conversationRemoved` | Every connection of someone who left a group or was removed from it | `{ id }` | You are no longer in that group: forget it. |
-| `messageDeleted` | Every member who could read the message, on every connection | `{ conversationId, id }` | Its author deleted it. What is left is a marker: the same message with `kind: "deleted"`, no text and no attachments. A `conversationUpdated` follows, with the preview and unread count as they now are. |
+| `messageDeleted` | Every member who could read the message, on every connection | `{ conversationId, id }` | Its author deleted it. What is left is a marker: the same message with `kind: "deleted"`, no text, no attachments and no reactions. Messages that answered it keep none of its words: their `replyTo` becomes `{ …, text: null, missing: "deleted" }` — change the ones you hold the same way. A `conversationUpdated` follows, with the preview and unread count as they now are. |
+| `reaction` | Every member who could read the message, on every connection — the one that asked included | `{ conversationId, id, userId, username, emoji }` | A member reacted to message `id`, replacing any earlier reaction of theirs; `emoji: null`: they took it back. |
 | `call:incoming` | Every connection of the person called | `{ callId, conversationId, media, from: { userId, username } }` | Someone is calling. Also sent to a connection that logs in while it rings — unless its user's status is do not disturb. |
 | `call:accepted` | The calling device | `{ callId }` | The other person accepted: set the call up. |
 | `call:signal` | The other device in the call | `{ callId, description }` or `{ callId, candidate }` | What the other browser says, exactly the fields listed under Calls. |
@@ -144,8 +148,14 @@ The shapes used above:
 //  statusText: a line of their own, possibly empty
 
 // a message — the same object live and in history
-{ id, conversationId, from, fromName, kind, text, data?, attachments?, timestamp, clientId }
+{ id, conversationId, from, fromName, kind, text, data?, attachments?, replyTo?, reactions?, timestamp, clientId }
 //  from: the author's userId; fromName: their name when it was sent
+//  replyTo: the message it answers — { id, from, fromName, text, attachments? } (text: one line, cut short;
+//    attachments: how many files). { id, from, fromName, text: null, missing: "deleted" } once that message is
+//    deleted, and the same with missing: "expired" once it is older than messages are kept (MESSAGE_TTL_HOURS);
+//    { id, from: null, fromName: null, text: null, missing: "unavailable" } for a reader who joined the
+//    group after it. Absent when it answers nothing.
+//  reactions: [{ userId, username, emoji }], one per member at most. Absent when there are none.
 //  kind: "text"; "system" for a change to a group — then text is null and data says what happened (see Groups);
 //        "call" for a call that took place or did not — text is null, data is { media, outcome, durationMs } (see Calls);
 //        or "deleted" for what is left of a message its author deleted — text is null
@@ -239,7 +249,7 @@ Failure messages: `Notifications are off on this server`, `Only for accounts`, `
 
 ## Limits
 
-The server is meant to be reachable by anyone, so each socket is rate-limited (the server's own acknowledgement wait for a delivery is 10 seconds): 10 messages per 10 seconds, 10 history requests per 10 seconds, 30 read reports per 10 seconds, 10 status changes and 30 idle reports per 10 seconds, 10 group requests per 10 seconds of which at most 5 may add members, 5 logins per 10 seconds, and 5 requests per 10 seconds for anything that checks a password. A request over the limit is refused with `Too many requests, slow down` and has no other effect. Files: 20 upload requests or cancellations a minute, 60 requests for a file's address and 10 for the storage figure per 10 seconds; 10 deletions of a message per 10 seconds. Notifications: 10 subscription changes and 3 test notifications a minute, 20 mute or mention changes and 30 attention reports per 10 seconds. Calls: 6 invitations a minute, 20 answers (accept, decline, cancel, end, rejoin) and 200 signals per 10 seconds — candidates arrive in bursts — and 5 requests for servers per 10 seconds. A single socket payload may not exceed 64 kB, which is room for the largest thing sent this way, a call's session description; every field of every event has its own, much smaller, limit. A connection that sends more is closed.
+The server is meant to be reachable by anyone, so each socket is rate-limited (the server's own acknowledgement wait for a delivery is 10 seconds): 10 messages per 10 seconds, 10 history requests per 10 seconds, 30 read reports and 20 reactions per 10 seconds, 10 status changes and 30 idle reports per 10 seconds, 10 group requests per 10 seconds of which at most 5 may add members, 5 logins per 10 seconds, and 5 requests per 10 seconds for anything that checks a password. A request over the limit is refused with `Too many requests, slow down` and has no other effect. Files: 20 upload requests or cancellations a minute, 60 requests for a file's address and 10 for the storage figure per 10 seconds; 10 deletions of a message per 10 seconds. Notifications: 10 subscription changes and 3 test notifications a minute, 20 mute or mention changes and 30 attention reports per 10 seconds. Calls: 6 invitations a minute, 20 answers (accept, decline, cancel, end, rejoin) and 200 signals per 10 seconds — candidates arrive in bursts — and 5 requests for servers per 10 seconds. A single socket payload may not exceed 64 kB, which is room for the largest thing sent this way, a call's session description; every field of every event has its own, much smaller, limit. A connection that sends more is closed.
 
 A new socket costs nothing, so what matters most is also limited per client address: 10 sign-ups and 30 new guest names an hour, and wrong passwords, recovery codes or bootstrap codes — after 5 for one name (20 in all) from an address, each further one has to wait twice as long as the last, up to 15 minutes. These counts are kept in memory and depend on `TRUSTED_PROXY_HOPS` being right for the host.
 

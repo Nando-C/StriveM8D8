@@ -1,7 +1,7 @@
 import { BOT, BOT_MEMBER, BOT_REPLY_DELAY_MS, botReply, mentionsBot, withoutBotMention } from '../bot.js'
 import {
     NOT_TO_READ, advancePosition, conversationViewFor, directConversationId, joinedBefore, lastPosition, memberOf, newPosition,
-    parseDirectId, previewOf, publishPositions, receiptOf, visibleTo,
+    parseDirectId, previewOf, publishPositions, readersOf, receiptOf, visibleTo,
 } from '../conversations.js'
 import { isDatabaseReady, isDuplicateKey } from '../db.js'
 import { Conversation } from '../models/conversation.js'
@@ -9,8 +9,8 @@ import { Identity } from '../models/identity.js'
 import { Message } from '../models/message.js'
 import { afterPosition, beforePosition, comparePositions, isPosition, laterPosition, positionOf } from '../positions.js'
 import {
-    COULD_NOT_BE_SAVED, MAX_CONVERSATION_ID_LENGTH, NOT_LOGGED_IN, Refusal, SLOW_DOWN, UNKNOWN_CONVERSATION, isDocumentId,
-    isNonEmptyString, isObject, withAck,
+    COULD_NOT_BE_SAVED, MAX_CONVERSATION_ID_LENGTH, NOT_LOGGED_IN, Refusal, SLOW_DOWN, UNKNOWN_CONVERSATION, answering,
+    isDocumentId, isNonEmptyString, isObject, refuse, withAck,
 } from './validation.js'
 import { FILES_OFF, MAX_ATTACHMENTS_PER_MESSAGE, isFileId } from './files.js'
 
@@ -29,7 +29,11 @@ const RATE_LIMITS = {
     getHistory: { limit: 10, windowMs: 10_000 },
     markRead: { limit: 30, windowMs: 10_000 },
     deleteMessage: { limit: 10, windowMs: 10_000 },
+    react: { limit: 20, windowMs: 10_000 },
 }
+
+/** What a message can be answered with at a touch. (The client offers the same, in lib/reactions.ts.) */
+export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
 const NOT_SAVED = 'Message could not be saved'
 const NOT_LOADED = 'History could not be loaded'
@@ -37,8 +41,22 @@ const NO_LONGER_HERE = 'This person is no longer here'
 // One answer for a message that does not exist, is somebody else's, or cannot be deleted.
 const UNKNOWN_MESSAGE = 'Unknown message'
 
-/** A stored message as `forUserId` receives it, live or in history: one shape for both. */
-const messageView = (message, forUserId) => ({
+// The message another one answers, as `member` may see it. Someone who joined after it
+// was sent is shown none of it, as in history; nor is anyone once it has been deleted —
+// or is older than messages are kept (`ttlHours`): an answer outlives what it answers,
+// and must not keep its words alive.
+const quoteView = (quote, member, ttlHours) => {
+    const { id, from, fromName } = quote
+    if (!joinedBefore(member, { ts: quote.ts, id })) return { id, from: null, fromName: null, text: null, missing: 'unavailable' }
+    const missing = quote.deleted ? 'deleted'
+        : ttlHours > 0 && Date.now() - quote.ts >= ttlHours * 3_600_000 ? 'expired'
+            : null
+    if (missing !== null) return { id, from, fromName, text: null, missing }
+    return { id, from, fromName, text: quote.preview ?? '', ...(quote.attachments > 0 ? { attachments: quote.attachments } : {}) }
+}
+
+/** A stored message as `member` receives it, live or in history: one shape for both. */
+const messageView = (message, member, ttlHours) => ({
     id: message._id.toString(),
     conversationId: message.conversationKey,
     from: message.from,
@@ -47,13 +65,20 @@ const messageView = (message, forUserId) => ({
     text: message.text ?? null,
     ...(message.data === undefined ? {} : { data: message.data }),
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+    ...(message.replyTo?.id ? { replyTo: quoteView(message.replyTo, member, ttlHours) } : {}),
+    ...(message.reactions?.length
+        ? { reactions: message.reactions.map(({ userId, username, emoji }) => ({ userId, username, emoji })) }
+        : {}),
     timestamp: message.createdAt.getTime(),
     // Only its author can make use of the id their own client gave a message.
-    clientId: message.from === forUserId ? message.clientId ?? null : null,
+    clientId: message.from === member.userId ? message.clientId ?? null : null,
 })
 
 export const createMessageHandlers = ({ io, presence, settings, rateLimiter, attachments, notify = async () => {}, withdraw = async () => {} }) => {
     const allowed = rateLimiter.perSocket(RATE_LIMITS)
+    // (An answer shows nothing of a message older than messages are kept: see quoteView.)
+    const ttlHours = settings.messageTtlHours
+    const answer = answering({ presence, allowed })
 
     // Where a member stands is news only to whoever wrote what they have now received or
     // read: nobody else's screen shows anything of it. In a group of twenty, telling
@@ -100,7 +125,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
     const deliver = (saved, member, socketId) => {
         const socket = io.sockets.sockets.get(socketId)
         if (!socket) return
-        socket.timeout(settings.deliveryAckTimeoutMs).emit('message', messageView(saved, member.userId), error => {
+        socket.timeout(settings.deliveryAckTimeoutMs).emit('message', messageView(saved, member, ttlHours), error => {
             // No acknowledgement in time: not delivered there, as far as anyone can say.
             if (error || !isDatabaseReady()) return
             advance(saved.conversationKey, member.userId, 'deliveredUpTo', positionOf(saved))
@@ -185,12 +210,22 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
         }
     }
 
+    // What is said, as opposed to what happened: the only kind of message that can be
+    // answered, quoted or reacted to. (One from before messages had kinds has none stored.)
+    const SAID = { $nin: NOT_TO_READ }
+
+    /** A message is deleted: so are its words wherever an answer to it kept them. */
+    const forgetQuotesOf = id => Message.updateMany(
+        { 'replyTo.id': id },
+        { $set: { 'replyTo.deleted': true }, $unset: { 'replyTo.preview': 1, 'replyTo.attachments': 1 } },
+    )
+
     /**
      * Saves a message and delivers it: to every connected device of every other member,
      * and to the author's other devices. `exceptSocketId` is the connection it came from,
      * which learns the outcome through its acknowledgement instead.
      *
-     * `content` is `{ text, clientId, attachments }`, or `{ kind: 'system', data }` for
+     * `content` is `{ text, clientId, attachments, replyTo }`, or `{ kind: 'system', data }` for
      * something that happened to the conversation itself; `at` gives a message the
      * position that was decided for it beforehand. `describe` also sends every member their view of the
      * conversation: 'after' the message (a direct chat's first), or 'before' it (a group
@@ -198,7 +233,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
      * have not been told they are in).
      */
     const post = async (conversation, author, content, { exceptSocketId = null, describe = null } = {}) => {
-        const { text, clientId, kind = 'text', data, at = null, attachments: files = [] } = content
+        const { text, clientId, kind = 'text', data, at = null, attachments: files = [], replyTo = null } = content
         const saved = await Message.create({
             ...(at === null ? {} : { _id: at.id, createdAt: new Date(at.ts) }),
             conversationKey: conversation._id,
@@ -209,8 +244,24 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
             data,
             clientId,
             ...(files.length > 0 ? { attachments: files } : {}),
+            ...(replyTo === null ? {} : { replyTo }),
         })
         const position = positionOf(saved)
+        // The message it answers may have been deleted while this one was on its way here,
+        // after its words were copied: then nobody is sent them, and they are not kept.
+        // (Deleted a moment later instead, `deleteMessage` finds this one saved, and clears it.)
+        if (replyTo !== null) {
+            try {
+                if (!await Message.exists({ _id: replyTo.id, kind: SAID })) {
+                    saved.replyTo.deleted = true
+                    saved.replyTo.preview = undefined
+                    saved.replyTo.attachments = undefined
+                    await forgetQuotesOf(replyTo.id)
+                }
+            } catch (error) {
+                console.error("failed to check what a message answers:", error.name)
+            }
+        }
 
         // From here on the message exists. Nothing below may turn that into a reported
         // failure: the sender would send it again, and both copies would be in history.
@@ -290,7 +341,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
             if (!joinedBefore(member, position)) continue
             // The author's other devices are shown it; there is nothing to be delivered to its author.
             if (member.userId === author.userId) {
-                presence.tell([member.userId], 'message', messageView(saved, member.userId), { exceptSocketId })
+                presence.tell([member.userId], 'message', messageView(saved, member, ttlHours), { exceptSocketId })
             } else {
                 for (const socketId of presence.socketsOf(member.userId)) {
                     if (socketId !== exceptSocketId) deliver(saved, member, socketId)
@@ -342,6 +393,20 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
         }, BOT_REPLY_DELAY_MS).unref()
     }
 
+    /**
+     * What a message answering message `id` keeps of it, if `sender` may answer it: it is
+     * in this conversation, was said, and was sent after they joined. Refuses otherwise.
+     */
+    const quoteOf = async (id, conversation, sender) => {
+        const quoted = await Message.findOne({ _id: id, conversationKey: conversation._id, kind: SAID }).lean()
+        if (!quoted || !joinedBefore(memberOf(conversation, sender.userId), positionOf(quoted))) refuse(UNKNOWN_MESSAGE)
+        return {
+            id, ts: quoted.createdAt.getTime(), from: quoted.from, fromName: quoted.fromName,
+            preview: previewOf(quoted.text),
+            ...(quoted.attachments?.length ? { attachments: quoted.attachments.length } : {}),
+        }
+    }
+
     const registerOn = socket => {
         socket.on('sendmessage', async (rawPayload, rawAck) => {
             const { payload, reply, fail } = withAck(rawPayload, rawAck)
@@ -358,11 +423,13 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                 (payload.text.trim() === '' && fileIds.length === 0) ||
                 !isNonEmptyString(payload.conversationId, MAX_CONVERSATION_ID_LENGTH) ||
                 typeof payload.clientId !== 'string' ||
-                !CLIENT_ID_PATTERN.test(payload.clientId)
+                !CLIENT_ID_PATTERN.test(payload.clientId) ||
+                // The message this one answers, if any.
+                (payload.replyTo !== undefined && !isDocumentId(payload.replyTo))
             ) {
                 return fail('Invalid message')
             }
-            const { conversationId, clientId } = payload
+            const { conversationId, clientId, replyTo = null } = payload
             // (Files alone: no text at all, rather than the spaces that were typed.)
             const text = payload.text.trim() === '' ? '' : payload.text
             if (fileIds.length > 0 && !attachments.enabled) return fail(FILES_OFF)
@@ -380,14 +447,22 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
             try {
                 if (fileIds.length > 0) {
                     // Before any work in storage. (Without files, the same is asked just below.)
-                    const refusal = await refusalToWrite(conversationId, sender)
+                    const found = await Conversation.findById(conversationId).lean()
+                    const refusal = found ? refusalIn(found, sender) : await refusalToWrite(conversationId, sender)
                     if (refusal) return fail(refusal)
+                    // (So is what it answers: asked again below, as the conversation then is.)
+                    if (replyTo !== null) {
+                        if (!found) refuse(UNKNOWN_MESSAGE)
+                        await quoteOf(replyTo, found, sender)
+                    }
                     claim = await attachments.claim({ fileIds, sender, conversationId, position: newPosition })
                 }
 
                 let conversation = await Conversation.findById(conversationId).lean()
                 let created = false
                 if (!conversation) {
+                    // (Nothing has been said yet where nothing exists: there is nothing to answer.)
+                    if (replyTo !== null) refuse(UNKNOWN_MESSAGE)
                     const opened = await openDirect(conversationId, sender)
                     if (opened.refusal) throw new Refusal(opened.refusal)
                     ;({ conversation, created } = opened)
@@ -395,11 +470,14 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                 // (Asked again of the conversation as it is now: the first answer is a moment old.)
                 const refusal = refusalIn(conversation, sender)
                 if (refusal) throw new Refusal(refusal)
+                const quote = replyTo === null ? null : await quoteOf(replyTo, conversation, sender)
 
                 saved = await post(
-                    conversation, sender, { text, clientId, attachments: claim?.attachments ?? [], at: claim?.at ?? null },
+                    conversation, sender,
+                    { text, clientId, attachments: claim?.attachments ?? [], at: claim?.at ?? null, replyTo: quote },
                     { exceptSocketId: socket.id, describe: created ? 'after' : null },
                 )
+
                 // The bot answers words, not files.
                 if (memberOf(conversation, BOT.id) && settings.demoBot && text !== '') {
                     // In its own chats the bot answers everything; in a group, only what is addressed to it.
@@ -461,7 +539,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                     .lean()
 
                 const hasMore = documents.length > HISTORY_PAGE
-                const messages = documents.slice(0, HISTORY_PAGE).reverse().map(document => messageView(document, requester.userId))
+                const messages = documents.slice(0, HISTORY_PAGE).reverse().map(document => messageView(document, member, ttlHours))
                 socket.emit('history', { conversationId, messages, hasMore })
             } catch (error) {
                 console.error("failed to load history:", error.name)
@@ -531,16 +609,22 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
             try {
                 // One's own, and something that was said: not a line about a group, not already deleted.
                 // (A message from before messages had kinds has none stored, and was said.)
-                const own = { _id: payload.id, from: author.userId, kind: { $nin: NOT_TO_READ } }
+                const own = { _id: payload.id, from: author.userId, kind: SAID }
                 const message = await Message.findOne(own).lean()
                 // (Someone no longer in the conversation has no say in it any more.)
                 if (!message || !memberOf(await Conversation.findById(message.conversationKey).lean(), author.userId)) {
                     return fail(UNKNOWN_MESSAGE)
                 }
+                // What answered it lets go of its words first: if anything below fails, asking
+                // again finds the message still there to delete — never a message gone and
+                // its words left standing in a quote. (And once more afterwards, for an
+                // answer that was saved in between.)
+                await forgetQuotesOf(payload.id)
                 const deleted = await Message.findOneAndUpdate(
-                    own, { $set: { kind: 'deleted' }, $unset: { text: 1, attachments: 1, clientId: 1, pushedTo: 1 } },
+                    own, { $set: { kind: 'deleted' }, $unset: { text: 1, attachments: 1, clientId: 1, pushedTo: 1, replyTo: 1, reactions: 1 } },
                 ).lean()
                 if (!deleted) return fail(UNKNOWN_MESSAGE)
+                await forgetQuotesOf(payload.id).catch(error => console.error("failed to forget a quote:", error.name))
                 if (deleted.attachments?.length > 0) await attachments.discardOfMessage(payload.id)
 
                 // If it was the last thing said, its words must not stay under the
@@ -553,8 +637,7 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                 ).lean() ?? await Conversation.findById(conversationId).lean()
                 if (current) {
                     const position = positionOf(message)
-                    const readers = current.members.filter(member => joinedBefore(member, position)).map(member => member.userId)
-                    presence.tell(readers, 'messageDeleted', { conversationId, id: payload.id })
+                    presence.tell(readersOf(current, position), 'messageDeleted', { conversationId, id: payload.id })
                     // Each member's view again: the preview, and an unread count that no longer includes it.
                     await tellMembers(current).catch(error => console.error("failed to describe a conversation:", error.name))
                     // And whoever was sent a notification of it (never waited for).
@@ -565,6 +648,38 @@ export const createMessageHandlers = ({ io, presence, settings, rateLimiter, att
                 console.error("failed to delete a message:", error.name)
                 fail(COULD_NOT_BE_SAVED)
             }
+        })
+
+        // Answering a message with an emoji: one each, so another choice replaces the
+        // first, and `emoji: null` takes it back. Everyone who can read the message is
+        // told — the one who asked too, on every device: that is how their own screen changes.
+        answer(socket)('react', 'react', async ({ user, payload }) => {
+            const { id, emoji = null } = payload
+            if (!isDocumentId(id) || !(emoji === null || REACTIONS.includes(emoji))) refuse('Invalid reaction')
+
+            const message = await Message.findOne({ _id: id, kind: SAID }, { conversationKey: 1, createdAt: 1 }).lean()
+            const conversation = message && await Conversation.findById(message.conversationKey).lean()
+            const member = memberOf(conversation, user.userId)
+            const position = message && positionOf(message)
+            // One answer for a message that does not exist, was deleted, or is not theirs to read.
+            if (!member || !joinedBefore(member, position)) refuse(UNKNOWN_MESSAGE)
+
+            // One operation: theirs is taken out and the new one put in, whatever anyone
+            // else is doing to the same message at that moment. (Through the collection:
+            // a pipeline, with every value given as a literal.)
+            const others = { $filter: { input: { $ifNull: ['$reactions', []] }, cond: { $ne: ['$$this.userId', { $literal: user.userId }] } } }
+            const own = emoji === null ? [] : [{ $literal: { userId: user.userId, username: user.username, emoji } }]
+            const { matchedCount } = await Message.collection.updateOne(
+                { _id: message._id, kind: SAID },
+                [{ $set: { reactions: { $concatArrays: [others, own] } } }],
+            )
+            if (matchedCount === 0) refuse(UNKNOWN_MESSAGE)
+
+            // (Who is in the conversation, as it is now: someone taken out a moment ago is told nothing more.)
+            const now = await Conversation.findById(conversation._id, { members: 1 }).lean()
+            if (now) presence.tell(readersOf(now, position), 'reaction', {
+                conversationId: conversation._id, id, userId: user.userId, username: user.username, emoji,
+            })
         })
     }
 
