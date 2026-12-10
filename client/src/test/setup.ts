@@ -42,6 +42,7 @@ window.ResizeObserver = class {
 
 beforeEach(() => {
   mediaQueries.reducedMotion = false
+  mediaQueries.handheld = false
   serverConfig.current = { signup: 'open', guests: true, protocol: 1 }
   // The one thing the client may fetch is the server's /config; anything else is a mistake.
   vi.stubGlobal(

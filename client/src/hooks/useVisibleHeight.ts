@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, type RefObject } from 'react'
 
 /** Less than this missing from the window is a toolbar coming or going, not a keyboard. */
 const KEYBOARD_AT_LEAST = 120
@@ -16,8 +16,12 @@ export const VISIBLE_HEIGHT = '--visible-height'
  * conversation is the part that gets shorter, and the message box sits on the keyboard.
  *
  * Without a keyboard the property is not set, and the element is as tall as its own classes say.
+ *
+ * `shell` is that outermost element. The page is put back only while what is being typed in is
+ * inside it: anything shown outside it (a dialog, a menu) does not get shorter, and there the
+ * browser's sliding is what keeps the field in view.
  */
-export const useVisibleHeight = () => {
+export const useVisibleHeight = (shell: RefObject<HTMLElement | null>) => {
   useEffect(() => {
     const seen = window.visualViewport
     if (seen == null) return
@@ -31,7 +35,8 @@ export const useVisibleHeight = () => {
       }
       root.style.setProperty(VISIBLE_HEIGHT, `${Math.round(seen.height)}px`)
       // The browser has slid the page up by now, or will as it scrolls the box into view.
-      if (seen.offsetTop > 0 || window.scrollY > 0) window.scrollTo(0, 0)
+      const typingInside = shell.current?.contains(document.activeElement) === true
+      if (typingInside && (seen.offsetTop > 0 || window.scrollY > 0)) window.scrollTo(0, 0)
     }
     follow()
     seen.addEventListener('resize', follow)
@@ -41,5 +46,5 @@ export const useVisibleHeight = () => {
       seen.removeEventListener('scroll', follow)
       root.style.removeProperty(VISIBLE_HEIGHT)
     }
-  }, [])
+  }, [shell])
 }

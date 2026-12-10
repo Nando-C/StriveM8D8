@@ -136,7 +136,7 @@ describe('sending messages', () => {
     const events = await openChatWithBob()
     await events.type(messageBox('bob'), 'first line{Shift>}{Enter}{/Shift}second line')
 
-    expect(fakeSocket.emitted.filter(sent => sent.event === 'sendmessage')).toHaveLength(0)
+    expect(fakeSocket.sent('sendmessage')).toHaveLength(0)
     expect(messageBox('bob')).toHaveValue('first line\nsecond line')
 
     await events.keyboard('{Enter}')
@@ -145,23 +145,36 @@ describe('sending messages', () => {
     expect(messageBox('bob')).toHaveValue('')
   })
 
+  it('does not send on the Enter that accepts a suggestion while composing (Japanese, Chinese, Korean)', async () => {
+    await openChatWithBob()
+    const box = messageBox('bob')
+    fireEvent.change(box, { target: { value: 'にほん' } })
+    // As Safari reports it: no longer "composing", but with the key code of an input method.
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(fakeSocket.sent('sendmessage')).toEqual([])
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13 })
+    expect(fakeSocket.sent('sendmessage')).toHaveLength(1)
+  })
+
   it('on a phone, begins a new line with Enter and sends with the button', async () => {
     mediaQueries.handheld = true
-    try {
-      const events = await openChatWithBob()
-      await events.type(messageBox('bob'), 'first line{Enter}second line')
+    const events = await openChatWithBob()
+    await events.type(messageBox('bob'), 'first line{Enter}second line')
 
-      expect(fakeSocket.emitted.filter(sent => sent.event === 'sendmessage')).toHaveLength(0)
-      expect(messageBox('bob')).toHaveValue('first line\nsecond line')
+    expect(fakeSocket.sent('sendmessage')).toHaveLength(0)
+    expect(messageBox('bob')).toHaveValue('first line\nsecond line')
 
-      await events.click(screen.getByRole('button', { name: 'Send' }))
+    await events.click(screen.getByRole('button', { name: 'Send' }))
 
-      expect((fakeSocket.last('sendmessage').payload as SendMessagePayload).text).toBe('first line\nsecond line')
-      // The cursor is back in the box: on a phone that is what keeps the keyboard up.
-      expect(messageBox('bob')).toHaveFocus()
-    } finally {
-      mediaQueries.handheld = false
-    }
+    expect((fakeSocket.last('sendmessage').payload as SendMessagePayload).text).toBe('first line\nsecond line')
+    // The cursor is back in the box: on a phone that is what keeps the keyboard up.
+    expect(messageBox('bob')).toHaveFocus()
+
+    // A keyboard attached to it can send too: Ctrl+Enter (or ⌘).
+    await events.type(messageBox('bob'), 'from a keyboard')
+    fireEvent.keyDown(messageBox('bob'), { key: 'Enter', ctrlKey: true })
+    expect((fakeSocket.last('sendmessage').payload as SendMessagePayload).text).toBe('from a keyboard')
   })
 
   it('marks the message sent when the server acknowledges it', async () => {

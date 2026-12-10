@@ -28,6 +28,22 @@ const messageSchema = new mongoose.Schema({
         }],
         default: undefined,
     },
+    // The message this one answers, as it was when this one was sent: enough to show above
+    // the answer without looking the other one up. `ts` is when that message was sent
+    // (with `id`, its position: what decides who may be shown the quote). If that message
+    // is deleted its words go from here too, and `deleted` says so.
+    replyTo: {
+        type: new mongoose.Schema({
+            id: String, ts: Number, from: String, fromName: String,
+            preview: String, attachments: Number, deleted: Boolean,
+        }, { _id: false }),
+        default: undefined,
+    },
+    // What members answered it with: one each, at most.
+    reactions: {
+        type: [{ _id: false, userId: String, username: String, emoji: String }],
+        default: undefined,
+    },
     // Whose devices were sent a notification of it (`userId`s), if anyone's: who is told
     // if it is then deleted. Never sent to a client.
     pushedTo: { type: [String], default: undefined },
@@ -37,6 +53,8 @@ const messageSchema = new mongoose.Schema({
 })
 // Serves "latest N of a conversation" including the _id tie-breaker used when sorting.
 messageSchema.index({ conversationKey: 1, createdAt: 1, _id: 1 })
+// Serves "the answers to this message", asked when it is deleted.
+messageSchema.index({ 'replyTo.id': 1 }, { sparse: true })
 
 export const Message = mongoose.model('Message', messageSchema)
 

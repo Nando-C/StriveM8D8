@@ -171,6 +171,8 @@ export interface SendMessagePayload {
   clientId: string
   /** Files uploaded beforehand (`requestUpload`), by id: at most ten. */
   attachments?: string[]
+  /** The id of the message this one answers: one said in the same conversation. */
+  replyTo?: string
 }
 
 /** A file sent with a message. Fetched through `getFileUrl`; nothing here says where it is stored. */
@@ -348,6 +350,44 @@ export interface MessageDeletedPayload {
   id: string
 }
 
+/** One member's answer to a message with an emoji: each member has one at most. */
+export interface Reaction {
+  userId: string
+  username: string
+  emoji: string
+}
+
+/** Someone reacted to message `id`; `emoji: null`: they took their reaction back. */
+export interface ReactionPayload {
+  conversationId: string
+  id: string
+  userId: string
+  username: string
+  emoji: string | null
+}
+
+export interface ReactPayload {
+  id: string
+  /** One of the emoji the server offers; `null` (or absent) takes one's reaction back. */
+  emoji?: string | null
+}
+
+/**
+ * The message another one answers, as it was when the answer was sent. `missing`: it has
+ * since been deleted (`deleted` — who wrote it is still said), or it is from before the
+ * reader joined the group (`unavailable` — nothing of it is said), or it is older than
+ * messages are kept on this server (`expired`). `text` is one line, cut short.
+ */
+export interface Quote {
+  id: string
+  from: string | null
+  fromName: string | null
+  text: string | null
+  /** How many files it had, if any. */
+  attachments?: number
+  missing?: 'deleted' | 'expired' | 'unavailable'
+}
+
 export type SendMessageAck =
   | { ok: true; id: string; timestamp: number }
   | { ok: false; message: string }
@@ -510,6 +550,10 @@ export interface Message {
   data?: unknown
   /** Files sent with it. Absent when there are none. */
   attachments?: Attachment[]
+  /** The message it answers. Absent when it answers none. */
+  replyTo?: Quote
+  /** Absent when there are none. */
+  reactions?: Reaction[]
   timestamp: number
   /** The id this client gave the message when sending it; `null` on anyone else's. */
   clientId: string | null
@@ -569,6 +613,8 @@ export interface ServerToClientEvents {
   conversationRemoved: (payload: ConversationRemovedPayload) => void
   /** A message's author deleted it: what is left is a marker (`kind: 'deleted'`). */
   messageDeleted: (payload: MessageDeletedPayload) => void
+  /** To everyone who can read the message, the one who reacted included. */
+  reaction: (payload: ReactionPayload) => void
   'call:incoming': (payload: CallIncomingPayload) => void
   /** To the calling device: the other person accepted. */
   'call:accepted': (payload: { callId: string }) => void
@@ -607,6 +653,8 @@ export interface ClientToServerEvents {
   markRead: (payload: MarkReadPayload, ack: (response: Ack) => void) => void
   /** One's own messages only. */
   deleteMessage: (payload: { id: string }, ack: (response: Ack) => void) => void
+  /** The answer that matters is `reaction`, which the asker is sent too. */
+  react: (payload: ReactPayload, ack: (response: Ack) => void) => void
   requestUpload: (payload: RequestUploadPayload, ack: (response: RequestUploadAck) => void) => void
   /** Takes back an upload that has not been sent with a message. */
   cancelUpload: (payload: { fileId: string }, ack: (response: Ack) => void) => void

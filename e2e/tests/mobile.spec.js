@@ -1,10 +1,8 @@
-import { devices, expect, test } from './test.js'
-import { bubbles, chat, chats, composer, joinAsGuest, menuButton, openApp, people, person, send, signedInAs, unique } from './helpers.js'
+import { expect, test } from './test.js'
+import { PHONE, bubbles, chat, chats, composer, joinAsGuest, menuButton, openApp, people, person, send, signedInAs, unique } from './helpers.js'
 
 // The same app on a phone: the list and the conversation are separate screens.
-// (Only the size and touch settings of a phone; the browser is still Chromium.)
-const { viewport, deviceScaleFactor, isMobile, hasTouch } = devices['Pixel 7']
-const phone = { viewport, deviceScaleFactor, isMobile, hasTouch }
+const phone = PHONE
 
 test('on a phone, the list and the conversation take turns on screen', async ({ browser }) => {
     const [anaName, benName] = [unique('ana'), unique('ben')]

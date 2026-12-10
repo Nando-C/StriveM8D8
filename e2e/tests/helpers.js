@@ -1,11 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { crc32, deflateSync } from 'node:zlib'
-import { expect } from '@playwright/test'
+import { devices, expect } from '@playwright/test'
 
 // What a person does in the app, in the words the tests use. Everything is found the way
 // a user (or a screen reader) finds it: by role, label and visible text.
 
 export const PASSWORD = 'correct horse battery staple'
+
+// A phone: only its size and touch settings — the browser is still Chromium. For `openApp`.
+const { viewport, deviceScaleFactor, isMobile, hasTouch } = devices['Pixel 7']
+export const PHONE = { viewport, deviceScaleFactor, isMobile, hasTouch }
 
 /** A name nobody else in this run is using: tests share a server, never a user. */
 export const unique = name => `${name}-${randomBytes(3).toString('hex')}`

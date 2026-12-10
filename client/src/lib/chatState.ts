@@ -1,4 +1,6 @@
-import { UNCONFIRMED, asDeleted, fromServer, isToRead, mergeConfirmed, previewOf, type LocalMessage } from '@/lib/messages'
+import {
+  UNCONFIRMED, asDeleted, asDeletedQuote, fromServer, isToRead, mergeConfirmed, previewOf, withReactionTo, type LocalMessage,
+} from '@/lib/messages'
 import { comparePositions, positionOf } from '@/lib/positions'
 import type {
   Attachment,
@@ -14,6 +16,8 @@ import type {
   Position,
   PresencePayload,
   PublicUser,
+  Quote,
+  ReactionPayload,
   ReceiptPayload,
   UserLeftPayload,
 } from '@/types/protocol'
@@ -49,6 +53,12 @@ export interface Thread {
    * position (`null`: before everything). `undefined`: there was nothing unread.
    */
   unreadFrom: Position | null | undefined
+  /**
+   * The reactions heard of since the last login, the latest per message and person
+   * (`<message id>|<userId>`). A page of history can have been read before one of them
+   * and arrive after it: they are put back over every page.
+   */
+  liveReactions?: Record<string, ReactionPayload>
   /**
    * Receipts that arrived before the server had described the conversation — a first
    * message can be received by the other person before that. Applied when it is described.
@@ -118,6 +128,7 @@ export type ChatAction =
   /** The user is no longer in this group. */
   | { type: 'conversationRemoved'; conversationId: string }
   | { type: 'messageDeleted'; conversationId: string; id: string }
+  | { type: 'reaction'; payload: ReactionPayload }
   /** `peer` is given when the conversation is opened from the people list. */
   | { type: 'conversationSelected'; conversationId: string; peer?: Peer }
   | { type: 'conversationClosed' }
@@ -131,7 +142,7 @@ export type ChatAction =
   | { type: 'receipt'; payload: ReceiptPayload }
   /** This client told the server how far it has read. */
   | { type: 'readUpTo'; conversationId: string; position: Position }
-  | { type: 'sendStarted'; conversationId: string; clientId: string; text: string; attachments?: Attachment[]; timestamp: number }
+  | { type: 'sendStarted'; conversationId: string; clientId: string; text: string; attachments?: Attachment[]; replyTo?: Quote; timestamp: number }
   | { type: 'sendConfirmed'; conversationId: string; clientId: string; id: string; timestamp: number }
   | { type: 'sendFailed'; conversationId: string; clientId: string; reason: string }
 
@@ -197,6 +208,10 @@ const withoutThreads = (state: ChatState, ids: ReadonlySet<string>): ChatState =
     lastIncoming: state.lastIncoming !== null && ids.has(state.lastIncoming.conversationId) ? null : state.lastIncoming,
   }
 }
+
+/** Whether a message answers the one with this id, and still shows something of it. */
+const quotes = (message: LocalMessage, id: string): message is LocalMessage & { replyTo: Quote } =>
+  message.replyTo?.id === id && message.replyTo.missing === undefined
 
 /** The user's own entry among a conversation's members. */
 export const ownMember = (summary: ConversationSummary | null | undefined, userId: string | null) =>
@@ -350,8 +365,16 @@ export const chatReducer = (state: ChatState, action: ChatAction): ChatState => 
         onlineUsers: payload.onlineUsers,
         directory: payload.members ?? null,
       }
+      // A new connection: what history says from now on is newer than any reaction heard of before.
+      const fresh: ChatState = {
+        ...next,
+        threads: Object.fromEntries(Object.entries(next.threads).map(([id, thread]) => {
+          const { liveReactions: _liveReactions, ...rest } = thread
+          return [id, rest]
+        })),
+      }
       // Conversations keep the messages already loaded; the server's summaries are laid over them.
-      return payload.conversations.reduce(withSummary, withoutLostGroups(next, payload.groupIds))
+      return payload.conversations.reduce(withSummary, withoutLostGroups(fresh, payload.groupIds))
     }
 
     case 'loginFailed':
@@ -413,12 +436,29 @@ export const chatReducer = (state: ChatState, action: ChatAction): ChatState => 
       return withoutThreads(state, new Set([action.conversationId]))
 
     // (The server's word on the conversation — its preview, what is unread — follows.)
+    // What answered it keeps none of its words either.
     case 'messageDeleted':
       return withThread(state, action.conversationId, thread =>
-        thread.messages.some(message => message.id === action.id && message.kind !== 'deleted')
-          ? { ...thread, messages: thread.messages.map(message => (message.id === action.id ? asDeleted(message) : message)) }
+        thread.messages.some(message => (message.id === action.id && message.kind !== 'deleted') || quotes(message, action.id))
+          ? {
+              ...thread,
+              messages: thread.messages.map(message =>
+                message.id === action.id ? asDeleted(message)
+                  : quotes(message, action.id) ? { ...message, replyTo: asDeletedQuote(message.replyTo) }
+                    : message,
+              ),
+            }
           : thread,
       )
+
+    case 'reaction': {
+      const { conversationId, id, userId } = action.payload
+      return withThread(state, conversationId, thread => ({
+        ...thread,
+        messages: withReactionTo(thread.messages, action.payload),
+        liveReactions: { ...thread.liveReactions, [`${id}|${userId}`]: action.payload },
+      }))
+    }
 
     case 'conversationSelected': {
       const { conversationId, peer } = action
@@ -465,6 +505,7 @@ export const chatReducer = (state: ChatState, action: ChatAction): ChatState => 
         const merged = mergeConfirmed(
           disjoint ? thread.messages.filter(message => message.id === null) : thread.messages,
           page,
+          Object.values(thread.liveReactions ?? {}),
         )
         // `hasMore` speaks about what lies before this page. It only says something new
         // if this page reaches back at least as far as anything already held.
@@ -489,8 +530,14 @@ export const chatReducer = (state: ChatState, action: ChatAction): ChatState => 
     case 'messageReceived': {
       if (state.userId === null) return state
       const { conversationId, id, fromName } = action.payload
-      const message = fromServer(action.payload, state.userId, action.receivedAt)
-      const alreadyKnown = threadOf(state, conversationId).messages.some(candidate => candidate.id === id)
+      const arrived = fromServer(action.payload, state.userId, action.receivedAt)
+      const held = threadOf(state, conversationId).messages
+      // (An answer sent just as what it answers was being deleted may still carry its words.)
+      const quote = arrived.replyTo
+      const message = quote !== undefined && held.some(other => other.id === quote.id && other.kind === 'deleted')
+        ? { ...arrived, replyTo: asDeletedQuote(quote) }
+        : arrived
+      const alreadyKnown = held.some(candidate => candidate.id === id)
       // What happened to a group (someone was added, it was renamed) is shown in it, but
       // is not a message to read — and the server's own word on the group came just before it.
       const system = message.kind === 'system'
@@ -546,6 +593,7 @@ export const chatReducer = (state: ChatState, action: ChatAction): ChatState => 
         kind: 'text',
         text: action.text,
         ...(action.attachments?.length ? { attachments: action.attachments } : {}),
+        ...(action.replyTo === undefined ? {} : { replyTo: action.replyTo }),
         timestamp: action.timestamp,
         own: true,
         status: 'pending',

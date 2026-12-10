@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, Info, MessagesSquare } from 'lucide-react'
 import { CallButtons } from '@/components/call/CallButtons'
@@ -27,7 +27,8 @@ import { fade } from '@/lib/motion'
 import { useServerConfig, type ServerConfig } from '@/lib/serverConfig'
 import { presenceLineOf } from '@/lib/status'
 import { cn } from '@/lib/utils'
-import type { Features } from '@/types/protocol'
+import { isSaid } from '@/lib/messages'
+import type { Features, Quote } from '@/types/protocol'
 
 function App() {
   const chat = useChat()
@@ -112,7 +113,8 @@ function GroupDetailsButton(props: GroupDetailsButtonProps) {
 
 function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof useChat>; call: Call; config: ServerConfig; username: string }) {
   const [creatingGroup, setCreatingGroup] = useState(false)
-  useVisibleHeight()
+  const shell = useRef<HTMLDivElement>(null)
+  useVisibleHeight(shell)
   const online = chat.connected && chat.phase === 'loggedIn'
   // Notifications on this device: for accounts, where the server sends any.
   const push = usePush({
@@ -141,7 +143,7 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
 
   return (
     // (As tall as the screen — or, with a phone's keyboard up, as what is left of it: useVisibleHeight.)
-    <div className="flex h-(--visible-height,100svh) flex-col">
+    <div ref={shell} className="flex h-(--visible-height,100svh) flex-col">
       <ConnectionBanner
         connected={chat.connected}
         everConnected={chat.everConnected}
@@ -263,27 +265,37 @@ function ChatShell({ chat, call, config, username }: { chat: ReturnType<typeof u
                 filesUnavailable={chat.kind === 'account' ? null : 'Create an account to send files'}
                 features={chat.features}
                 canSend={chat.canSend}
-                list={
+                list={onReply => (
                   <MessageList
                     title={open.title}
                     thread={chat.thread}
                     ownUserId={chat.userId}
                     group={open.group !== null}
                     joinedLater={open.group?.joinedLater === true}
-                    canDelete={online}
+                    online={online}
+                    onReply={onReply}
                     onLoadEarlier={chat.loadEarlier}
                     onAtEndChange={chat.reportAtEnd}
                   />
-                }
-                composer={files => (
-                  <MessageComposer
-                    recipient={open.title}
-                    canSend={chat.canSend}
-                    blockedReason={blockedReason}
-                    onSend={chat.sendMessage}
-                    files={files}
-                  />
                 )}
+                composer={(files, reply) => {
+                  // (Not a message that has been deleted since it was chosen.)
+                  const answered = reply.to !== null && chat.thread.messages.some(message => message.id === reply.to?.id && isSaid(message))
+                    ? reply.to
+                    : null
+                  return (
+                    <MessageComposer
+                      recipient={open.title}
+                      canSend={chat.canSend}
+                      blockedReason={blockedReason}
+                      onSend={chat.sendMessage}
+                      files={files}
+                      replyingTo={answered}
+                      replyingToName={answered?.from === chat.userId ? 'yourself' : answered?.fromName ?? ''}
+                      onCancelReply={reply.cancel}
+                    />
+                  )
+                }}
               />
             </motion.div>
           )}
@@ -320,16 +332,22 @@ interface ConversationBodyProps {
   features: Features
   filesUnavailable: string | null
   canSend: boolean
-  list: ReactNode
-  composer: (files: ComposerFiles | undefined) => ReactNode
+  list: (onReply: (quote: Quote) => void) => ReactNode
+  composer: (files: ComposerFiles | undefined, reply: { to: Quote | null; cancel: () => void }) => ReactNode
 }
 
 // The open conversation below its header: the messages, and the box to write in. The
 // files being attached belong to both — they are dropped onto the messages and listed
-// above the box — so they are held here.
+// above the box — so they are held here. So is the message being answered: chosen among
+// the messages, shown above the box.
 function ConversationBody({ conversationId, features, filesUnavailable, canSend, list, composer }: ConversationBodyProps) {
   const drafts = useDraftFiles({ conversationId, maxFileBytes: features.maxFileBytes })
   const [over, setOver] = useState(false)
+  const [replyingTo, setReplyingTo] = useState<Quote | null>(null)
+  const cancelReply = useCallback(() => setReplyingTo(null), [])
+  // (The same element until the conversation itself is drawn again: the list is not, for every
+  // step of an upload or a file dragged over it.)
+  const shown = useMemo(() => list(setReplyingTo), [list])
   const droppable = features.files && filesUnavailable === null && canSend
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
 
@@ -351,8 +369,8 @@ function ConversationBody({ conversationId, features, filesUnavailable, canSend,
         drafts.add([...event.dataTransfer.files])
       }}
     >
-      {list}
-      {composer(features.files ? { ...drafts, unavailable: filesUnavailable } : undefined)}
+      {shown}
+      {composer(features.files ? { ...drafts, unavailable: filesUnavailable } : undefined, { to: replyingTo, cancel: cancelReply })}
       {over && (
         <div
           aria-hidden="true"

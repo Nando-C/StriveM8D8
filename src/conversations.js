@@ -71,6 +71,10 @@ export const lastPosition = lastMessage => (lastMessage?.id ? { ts: lastMessage.
  */
 export const joinedBefore = (member, position) => comparePositions(position, plainPosition(member.joinedAfter)) > 0
 
+/** The `userId`s of the members who may read the message at `position`: who is told what happens to it. */
+export const readersOf = (conversation, position) =>
+    conversation.members.filter(member => joinedBefore(member, position)).map(member => member.userId)
+
 const seesLastMessage = (conversation, member) => joinedBefore(member, lastPosition(conversation.lastMessage))
 
 // How many messages from other people the member has not read, up to 100. What happened
