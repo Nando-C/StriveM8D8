@@ -36,14 +36,20 @@ export const useVisibleHeight = (shell: RefObject<HTMLElement | null>) => {
     const seen = window.visualViewport
     if (seen == null) return
     const root = document.documentElement
+    let holding = false
     const follow = () => {
       // (Zoomed in with two fingers, less is seen too — and that is not a keyboard.)
       const covered = Math.abs(seen.scale - 1) < 0.01 && window.innerHeight - seen.height >= KEYBOARD_AT_LEAST
       if (!covered) {
-        root.style.removeProperty(VISIBLE_HEIGHT)
-        root.style.removeProperty(VISIBLE_TOP)
+        // (Only what this put there: it looks again at every focus, and has nothing to take back then.)
+        if (holding) {
+          root.style.removeProperty(VISIBLE_HEIGHT)
+          root.style.removeProperty(VISIBLE_TOP)
+        }
+        holding = false
         return
       }
+      holding = true
       root.style.setProperty(VISIBLE_HEIGHT, `${Math.round(seen.height)}px`)
       // Safari on an iPhone slides what is seen without scrolling the page — there is then nothing
       // to scroll back, and asking does nothing. So the app, which is fixed to the window, goes
